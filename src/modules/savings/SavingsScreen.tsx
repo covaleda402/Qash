@@ -1,0 +1,514 @@
+import { Ionicons } from '@expo/vector-icons';
+import React, { useMemo, useState } from 'react';
+import {
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { EmptyState } from '../../components/EmptyState';
+import { PrimaryButton } from '../../components/PrimaryButton';
+import { QashCard } from '../../components/QashCard';
+import { StatusBadge } from '../../components/StatusBadge';
+import { useQash } from '../../context/QashProvider';
+import { radii, spacing, typography, type ThemeColors } from '../../styles/theme';
+import { useAppTheme } from '../../styles/useAppTheme';
+import type { SavingsGoal } from '../../types/models';
+import { formatCurrency, parseAmountInput } from '../../utils/formatters';
+
+export const SavingsScreen: React.FC = () => {
+  const {
+    profile,
+    summary,
+    savingsGoals,
+    updateProfile,
+    addSavingsGoal,
+    contributeToGoal,
+    deleteSavingsGoal,
+  } = useQash();
+  const { colors } = useAppTheme();
+  const styles = useMemo(() => createStyles(colors), [colors]);
+
+  const [goalModalOpen, setGoalModalOpen] = useState(false);
+  const [titulo, setTitulo] = useState('');
+  const [objetivoRaw, setObjetivoRaw] = useState('');
+  const [inicialRaw, setInicialRaw] = useState('');
+  const [fechaLimite, setFechaLimite] = useState('');
+  const [goalError, setGoalError] = useState<string | null>(null);
+
+  const [contributeTarget, setContributeTarget] = useState<SavingsGoal | null>(null);
+  const [aporteRaw, setAporteRaw] = useState('');
+  const [aporteError, setAporteError] = useState<string | null>(null);
+
+  const handleCreateGoal = () => {
+    const target = parseAmountInput(objetivoRaw);
+    const initial = parseAmountInput(inicialRaw);
+    if (!titulo.trim()) {
+      setGoalError('Ingresa un nombre para tu meta.');
+      return;
+    }
+    if (target <= 0) {
+      setGoalError('Ingresa un monto objetivo mayor a 0.');
+      return;
+    }
+    if (initial > summary.saldo_disponible) {
+      setGoalError('El aporte inicial supera tu saldo disponible actual.');
+      return;
+    }
+    addSavingsGoal({
+      titulo,
+      monto_objetivo: target,
+      monto_actual: initial,
+      fecha_limite: fechaLimite.trim() || undefined,
+    });
+    setTitulo('');
+    setObjetivoRaw('');
+    setInicialRaw('');
+    setFechaLimite('');
+    setGoalError(null);
+    setGoalModalOpen(false);
+  };
+
+  const handleContribute = () => {
+    if (!contributeTarget) return;
+    const amount = parseAmountInput(aporteRaw);
+    const result = contributeToGoal(contributeTarget.id, amount);
+    if (!result.ok) {
+      setAporteError(result.error ?? 'No se pudo realizar el aporte.');
+      return;
+    }
+    setContributeTarget(null);
+    setAporteRaw('');
+    setAporteError(null);
+  };
+
+  const savingsRateReal =
+    summary.total_ingresos > 0
+      ? Math.round((summary.saldo_ahorro / summary.total_ingresos) * 100)
+      : 0;
+
+  return (
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={styles.content}
+      showsVerticalScrollIndicator={false}
+    >
+      <View style={styles.headerRow}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.title}>Ahorro y Metas</Text>
+          <Text style={styles.subtitle}>
+            Define cuánto de cada ingreso va para tu ahorro
+          </Text>
+        </View>
+        <PrimaryButton
+          label="+ Meta"
+          onPress={() => setGoalModalOpen(true)}
+          testID="savings-new-goal-btn"
+        />
+      </View>
+
+      <QashCard elevated style={styles.splitCard}>
+        <Text style={styles.cardTitle}>Distribución Ingreso vs. Ahorro</Text>
+        <View style={styles.statsRow}>
+          <View style={styles.statBox}>
+            <Text style={styles.statLabel}>Ingresos Totales</Text>
+            <Text style={[styles.statVal, { color: colors.income }]}>
+              {formatCurrency(summary.total_ingresos, profile.moneda)}
+            </Text>
+          </View>
+          <View style={styles.statBox}>
+            <Text style={styles.statLabel}>Ahorrado ({savingsRateReal}%)</Text>
+            <Text style={[styles.statVal, { color: colors.savings }]}>
+              {formatCurrency(summary.saldo_ahorro, profile.moneda)}
+            </Text>
+          </View>
+          <View style={styles.statBox}>
+            <Text style={styles.statLabel}>Gastado</Text>
+            <Text style={[styles.statVal, { color: colors.expense }]}>
+              {formatCurrency(summary.total_gastos, profile.moneda)}
+            </Text>
+          </View>
+        </View>
+
+        <Text style={styles.ruleTitle}>
+          Regla automática por defecto al recibir ingresos: {profile.porcentaje_ahorro_default}%
+        </Text>
+        <View style={styles.pctRow}>
+          {[0, 10, 15, 20, 30, 40, 50].map((pct) => {
+            const active = profile.porcentaje_ahorro_default === pct;
+            return (
+              <Pressable
+                key={pct}
+                onPress={() => updateProfile({ porcentaje_ahorro_default: pct })}
+                style={[styles.pctChip, active && styles.pctChipActive]}
+              >
+                <Text style={[styles.pctText, active && styles.pctTextActive]}>{pct}%</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </QashCard>
+
+      <Text style={styles.sectionTitle}>Tus Metas Financieras</Text>
+      {savingsGoals.length === 0 ? (
+        <QashCard>
+          <EmptyState
+            icon="trophy-outline"
+            title="Sin metas creadas"
+            subtitle="Crea tu primera meta de ahorro para hacer seguimiento visual."
+          />
+        </QashCard>
+      ) : (
+        <View style={styles.list}>
+          {savingsGoals.map((goal) => {
+            const pct = Math.min(
+              100,
+              Math.round((goal.monto_actual / goal.monto_objetivo) * 100),
+            );
+            const completed = goal.monto_actual >= goal.monto_objetivo;
+
+            return (
+              <QashCard key={goal.id} style={styles.goalCard}>
+                <View style={styles.goalHeader}>
+                  <View style={styles.goalLeft}>
+                    <View style={[styles.goalIcon, { backgroundColor: `${goal.color}22` }]}>
+                      <Ionicons
+                        name={goal.icono as keyof typeof Ionicons.glyphMap}
+                        size={20}
+                        color={goal.color}
+                      />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.goalTitle}>{goal.titulo}</Text>
+                      <Text style={styles.goalMeta}>
+                        {formatCurrency(goal.monto_actual, profile.moneda)} de{' '}
+                        {formatCurrency(goal.monto_objetivo, profile.moneda)}
+                        {goal.fecha_limite ? ` · Meta: ${goal.fecha_limite}` : ''}
+                      </Text>
+                    </View>
+                  </View>
+                  {completed ? (
+                    <StatusBadge label="Cumplida" tone="success" />
+                  ) : (
+                    <StatusBadge label={`${pct}%`} tone="info" />
+                  )}
+                </View>
+
+                <View style={styles.progressTrack}>
+                  <View
+                    style={[
+                      styles.progressFill,
+                      {
+                        width: `${pct}%`,
+                        backgroundColor: completed ? colors.income : goal.color,
+                      },
+                    ]}
+                  />
+                </View>
+
+                <View style={styles.goalActions}>
+                  <PrimaryButton
+                    label="+ Aportar ahorro"
+                    variant="secondary"
+                    onPress={() => {
+                      setContributeTarget(goal);
+                      setAporteRaw('');
+                      setAporteError(null);
+                    }}
+                    style={{ flex: 1 }}
+                    testID={`goal-contribute-btn-${goal.id}`}
+                  />
+                  <Pressable
+                    onPress={() => deleteSavingsGoal(goal.id)}
+                    style={styles.deleteBtn}
+                    accessibilityLabel={`Eliminar meta ${goal.titulo}`}
+                  >
+                    <Ionicons name="trash-outline" size={18} color={colors.textMuted} />
+                  </Pressable>
+                </View>
+              </QashCard>
+            );
+          })}
+        </View>
+      )}
+
+      <Modal
+        visible={goalModalOpen}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setGoalModalOpen(false)}
+      >
+        <View style={styles.backdropCenter}>
+          <View style={styles.dialog}>
+            <Text style={styles.cardTitle}>Nueva Meta de Ahorro</Text>
+            <TextInput
+              value={titulo}
+              onChangeText={setTitulo}
+              placeholder="Ej. Fondo de emergencia, Moto..."
+              placeholderTextColor={colors.textMuted}
+              style={styles.input}
+              testID="goal-title-input"
+            />
+            <TextInput
+              value={objetivoRaw}
+              onChangeText={setObjetivoRaw}
+              placeholder="Monto objetivo (ej. 1000000)"
+              placeholderTextColor={colors.textMuted}
+              keyboardType="numeric"
+              style={styles.input}
+              testID="goal-target-input"
+            />
+            <TextInput
+              value={inicialRaw}
+              onChangeText={setInicialRaw}
+              placeholder="Aporte inicial opcional (ej. 50000)"
+              placeholderTextColor={colors.textMuted}
+              keyboardType="numeric"
+              style={styles.input}
+            />
+            <TextInput
+              value={fechaLimite}
+              onChangeText={setFechaLimite}
+              placeholder="Fecha límite opcional (ej. 2027-06-01)"
+              placeholderTextColor={colors.textMuted}
+              style={styles.input}
+            />
+            {goalError && <Text style={styles.errorText}>{goalError}</Text>}
+            <View style={styles.goalActions}>
+              <PrimaryButton
+                label="Cancelar"
+                variant="secondary"
+                onPress={() => setGoalModalOpen(false)}
+                style={{ flex: 1 }}
+              />
+              <PrimaryButton
+                label="Crear Meta"
+                variant="primary"
+                onPress={handleCreateGoal}
+                style={{ flex: 1 }}
+                testID="goal-save-btn"
+              />
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal
+        visible={Boolean(contributeTarget)}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setContributeTarget(null)}
+      >
+        <View style={styles.backdropCenter}>
+          <View style={styles.dialog}>
+            <Text style={styles.cardTitle}>Aportar a {contributeTarget?.titulo}</Text>
+            <Text style={styles.subtitle}>
+              Se trasladará desde tu saldo disponible hacia esta meta.
+            </Text>
+            <TextInput
+              value={aporteRaw}
+              onChangeText={(val) => {
+                setAporteRaw(val);
+                if (aporteError) setAporteError(null);
+              }}
+              placeholder="Monto a aportar"
+              placeholderTextColor={colors.textMuted}
+              keyboardType="numeric"
+              style={styles.input}
+              testID="goal-contribute-input"
+            />
+            {aporteError && <Text style={styles.errorText}>{aporteError}</Text>}
+            <View style={styles.goalActions}>
+              <PrimaryButton
+                label="Cancelar"
+                variant="secondary"
+                onPress={() => setContributeTarget(null)}
+                style={{ flex: 1 }}
+              />
+              <PrimaryButton
+                label="Confirmar Aporte"
+                variant="primary"
+                onPress={handleContribute}
+                style={{ flex: 1 }}
+                testID="goal-contribute-confirm-btn"
+              />
+            </View>
+          </View>
+        </View>
+      </Modal>
+    </ScrollView>
+  );
+};
+
+const createStyles = (colors: ThemeColors) =>
+  StyleSheet.create({
+    container: {
+      flex: 1,
+      backgroundColor: colors.background,
+    },
+    content: {
+      padding: spacing.lg,
+      paddingBottom: 110,
+      gap: spacing.md,
+    },
+    headerRow: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+      gap: spacing.md,
+    },
+    title: {
+      ...typography.h1,
+      color: colors.textPrimary,
+    },
+    subtitle: {
+      ...typography.caption,
+      color: colors.textSecondary,
+    },
+    splitCard: {
+      gap: spacing.md,
+    },
+    cardTitle: {
+      ...typography.h2,
+      color: colors.textPrimary,
+    },
+    statsRow: {
+      flexDirection: 'row',
+      gap: spacing.sm,
+    },
+    statBox: {
+      flex: 1,
+      backgroundColor: colors.background,
+      padding: spacing.sm,
+      borderRadius: radii.md,
+    },
+    statLabel: {
+      ...typography.micro,
+      color: colors.textMuted,
+    },
+    statVal: {
+      ...typography.h3,
+      marginTop: 4,
+    },
+    ruleTitle: {
+      ...typography.caption,
+      color: colors.textSecondary,
+    },
+    pctRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: spacing.sm,
+    },
+    pctChip: {
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.xs,
+      borderRadius: radii.pill,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    pctChipActive: {
+      backgroundColor: colors.savingsSoft,
+      borderColor: colors.savings,
+    },
+    pctText: {
+      ...typography.caption,
+      color: colors.textSecondary,
+    },
+    pctTextActive: {
+      color: colors.savings,
+      fontWeight: '700',
+    },
+    sectionTitle: {
+      ...typography.h2,
+      color: colors.textPrimary,
+      marginTop: spacing.xs,
+    },
+    list: {
+      gap: spacing.md,
+    },
+    goalCard: {
+      gap: spacing.md,
+    },
+    goalHeader: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+      gap: spacing.sm,
+    },
+    goalLeft: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.md,
+      flex: 1,
+    },
+    goalIcon: {
+      width: 40,
+      height: 40,
+      borderRadius: 12,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    goalTitle: {
+      ...typography.h3,
+      color: colors.textPrimary,
+    },
+    goalMeta: {
+      ...typography.caption,
+      color: colors.textSecondary,
+    },
+    progressTrack: {
+      height: 8,
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: 4,
+      overflow: 'hidden',
+    },
+    progressFill: {
+      height: '100%',
+      borderRadius: 4,
+    },
+    goalActions: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+    },
+    deleteBtn: {
+      padding: spacing.md,
+      borderRadius: radii.md,
+      backgroundColor: colors.background,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    backdropCenter: {
+      flex: 1,
+      backgroundColor: colors.backdrop,
+      justifyContent: 'center',
+      padding: spacing.lg,
+    },
+    dialog: {
+      backgroundColor: colors.surface,
+      borderRadius: radii.xl,
+      padding: spacing.lg,
+      gap: spacing.md,
+      borderWidth: 1,
+      borderColor: colors.border,
+      width: '100%',
+      maxWidth: 460,
+      alignSelf: 'center',
+    },
+    input: {
+      backgroundColor: colors.background,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: radii.md,
+      padding: spacing.md,
+      color: colors.textPrimary,
+      ...typography.body,
+    },
+    errorText: {
+      ...typography.caption,
+      color: colors.expense,
+    },
+  });

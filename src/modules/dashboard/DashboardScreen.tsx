@@ -1,0 +1,591 @@
+import { Ionicons } from '@expo/vector-icons';
+import React, { useMemo, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { EmptyState } from '../../components/EmptyState';
+import { PrimaryButton } from '../../components/PrimaryButton';
+import { QashCard } from '../../components/QashCard';
+import { StatusBadge } from '../../components/StatusBadge';
+import { useQash } from '../../context/QashProvider';
+import { radii, spacing, typography, type ThemeColors } from '../../styles/theme';
+import { useAppTheme } from '../../styles/useAppTheme';
+import type { TransactionType } from '../../types/models';
+import { buildExpenseBreakdown, formatCurrency, formatShortDate } from '../../utils/formatters';
+import { CategoryDonutChart } from './CategoryDonutChart';
+
+interface DashboardScreenProps {
+  onOpenQuickAdd: (initialType: TransactionType) => void;
+  onNavigateTab: (tab: 'history' | 'loans' | 'savings' | 'profile') => void;
+}
+
+export const DashboardScreen: React.FC<DashboardScreenProps> = ({
+  onOpenQuickAdd,
+  onNavigateTab,
+}) => {
+  const {
+    profile,
+    summary,
+    transactions,
+    categories,
+    pendingNotifications,
+    confirmPendingNotification,
+    dismissPendingNotification,
+    simulateIncomingNotification,
+  } = useQash();
+
+  const { colors, isDark, toggleTheme } = useAppTheme();
+  const styles = useMemo(() => createStyles(colors), [colors]);
+
+  const [selectedNotifCategory, setSelectedNotifCategory] = useState<string>('cat-food');
+
+  const breakdown = useMemo(
+    () => buildExpenseBreakdown(transactions, categories),
+    [transactions, categories],
+  );
+
+  const recentTransactions = useMemo(
+    () =>
+      [...transactions]
+        .sort((a, b) => new Date(b.fecha_registro).getTime() - new Date(a.fecha_registro).getTime())
+        .slice(0, 5),
+    [transactions],
+  );
+
+  const categoryMap = useMemo(
+    () => new Map(categories.map((c) => [c.id, c])),
+    [categories],
+  );
+
+  const firstPending = pendingNotifications[0];
+  const pendingCategories = useMemo(
+    () => categories.filter((c) => c.tipo === (firstPending?.tipo ?? 'gasto')),
+    [categories, firstPending?.tipo],
+  );
+
+  const activeCategoryForNotif =
+    pendingCategories.find((c) => c.id === selectedNotifCategory)?.id ??
+    pendingCategories[0]?.id ??
+    categories[0]?.id;
+
+  return (
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={styles.content}
+      showsVerticalScrollIndicator={false}
+    >
+      {/* Encabezado interactivo con cambio rápido de tema */}
+      <View style={styles.headerRow}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.greeting}>Hola, {profile.nombre.split(' ')[0]}</Text>
+          <Text style={styles.subtitle}>Tu dinero en tiempo real · {profile.moneda}</Text>
+        </View>
+
+        <View style={styles.headerActions}>
+          <Pressable
+            onPress={toggleTheme}
+            style={styles.themeToggleBtn}
+            accessibilityLabel="Cambiar tema claro u oscuro"
+            testID="theme-toggle-btn"
+          >
+            <Ionicons
+              name={isDark ? 'sunny-outline' : 'moon-outline'}
+              size={18}
+              color={colors.primary}
+            />
+            <Text style={styles.themeToggleText}>{isDark ? 'Claro' : 'Oscuro'}</Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => onNavigateTab('profile')}
+            style={styles.avatarButton}
+            accessibilityLabel="Abrir perfil"
+          >
+            <Ionicons name="person-outline" size={20} color={colors.primary} />
+          </Pressable>
+        </View>
+      </View>
+
+      {/* Tarjeta principal de saldo real */}
+      <QashCard elevated style={styles.heroCard}>
+        <View style={styles.heroTopRow}>
+          <Text style={styles.heroLabel}>Saldo Disponible Real</Text>
+          <StatusBadge label="Offline-First · $0 Costo" tone="success" />
+        </View>
+        <Text style={styles.heroAmount}>
+          {formatCurrency(summary.saldo_disponible, profile.moneda)}
+        </Text>
+        <Text style={styles.heroHelper}>
+          Excluye ahorro reservado y préstamos por cobrar pendientes
+        </Text>
+
+        <View style={styles.quickActionRow}>
+          <PrimaryButton
+            label="+ Gasto rápido"
+            variant="danger"
+            onPress={() => onOpenQuickAdd('gasto')}
+            style={styles.quickBtn}
+            testID="dashboard-add-expense"
+          />
+          <PrimaryButton
+            label="+ Ingreso"
+            variant="primary"
+            onPress={() => onOpenQuickAdd('ingreso')}
+            style={styles.quickBtn}
+            testID="dashboard-add-income"
+          />
+        </View>
+      </QashCard>
+
+      {/* Tarjetas resumen */}
+      <View style={styles.metricsGrid}>
+        <Pressable style={styles.metricHalf} onPress={() => onNavigateTab('savings')}>
+          <QashCard style={styles.metricCard}>
+            <View style={[styles.iconCircle, { backgroundColor: colors.savingsSoft }]}>
+              <Ionicons name="shield-checkmark-outline" size={18} color={colors.savings} />
+            </View>
+            <Text style={styles.metricLabel}>Ahorro Acumulado</Text>
+            <Text style={[styles.metricValue, { color: colors.savings }]}>
+              {formatCurrency(summary.saldo_ahorro, profile.moneda)}
+            </Text>
+          </QashCard>
+        </Pressable>
+
+        <Pressable style={styles.metricHalf} onPress={() => onNavigateTab('history')}>
+          <QashCard style={styles.metricCard}>
+            <View style={[styles.iconCircle, { backgroundColor: colors.expenseSoft }]}>
+              <Ionicons name="trending-down-outline" size={18} color={colors.expense} />
+            </View>
+            <Text style={styles.metricLabel}>Gastado en Periodo</Text>
+            <Text style={[styles.metricValue, { color: colors.expense }]}>
+              {formatCurrency(summary.total_gastos, profile.moneda)}
+            </Text>
+          </QashCard>
+        </Pressable>
+
+        <Pressable style={styles.metricHalf} onPress={() => onNavigateTab('loans')}>
+          <QashCard style={styles.metricCard}>
+            <View style={[styles.iconCircle, { backgroundColor: colors.accentSoft }]}>
+              <Ionicons name="arrow-up-circle-outline" size={18} color={colors.accent} />
+            </View>
+            <Text style={styles.metricLabel}>Por Cobrar</Text>
+            <Text style={[styles.metricValue, { color: colors.accent }]}>
+              {formatCurrency(summary.total_por_cobrar, profile.moneda)}
+            </Text>
+          </QashCard>
+        </Pressable>
+
+        <Pressable style={styles.metricHalf} onPress={() => onNavigateTab('loans')}>
+          <QashCard style={styles.metricCard}>
+            <View style={[styles.iconCircle, { backgroundColor: colors.warningSoft }]}>
+              <Ionicons name="arrow-down-circle-outline" size={18} color={colors.warning} />
+            </View>
+            <Text style={styles.metricLabel}>Deudas por Pagar</Text>
+            <Text style={[styles.metricValue, { color: colors.warning }]}>
+              {formatCurrency(summary.total_por_pagar, profile.moneda)}
+            </Text>
+          </QashCard>
+        </Pressable>
+      </View>
+
+      {/* Banner interactivo de notificaciones detectadas */}
+      {firstPending ? (
+        <QashCard style={styles.notifCard}>
+          <View style={styles.notifHeader}>
+            <View style={styles.notifTitleWrap}>
+              <Ionicons name="notifications-outline" size={18} color={colors.accent} />
+              <Text style={styles.notifTitle}>
+                Notificación {firstPending.app_origen.toUpperCase()} detectada (Gratis)
+              </Text>
+            </View>
+            <StatusBadge label={`${pendingNotifications.length} pendiente`} tone="info" />
+          </View>
+          <Text style={styles.notifRaw}>{firstPending.texto_original}</Text>
+          <Text style={styles.notifAmount}>
+            {firstPending.tipo === 'gasto' ? '-' : '+'}
+            {formatCurrency(firstPending.monto, profile.moneda)}
+          </Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipScroll}>
+            {pendingCategories.map((cat) => {
+              const active = activeCategoryForNotif === cat.id;
+              return (
+                <Pressable
+                  key={cat.id}
+                  onPress={() => setSelectedNotifCategory(cat.id)}
+                  style={[
+                    styles.catChip,
+                    active && { borderColor: cat.color, backgroundColor: colors.surfaceMuted },
+                  ]}
+                >
+                  <Text style={styles.catChipText}>{cat.nombre}</Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+          <View style={styles.notifActions}>
+            <PrimaryButton
+              label="Descartar"
+              variant="ghost"
+              onPress={() => dismissPendingNotification(firstPending.id)}
+              style={styles.notifBtn}
+            />
+            <PrimaryButton
+              label="Confirmar con 1 toque"
+              variant="primary"
+              onPress={() => {
+                if (activeCategoryForNotif) {
+                  confirmPendingNotification(
+                    firstPending.id,
+                    activeCategoryForNotif,
+                    firstPending.comercio_o_contacto,
+                  );
+                }
+              }}
+              style={styles.notifBtn}
+              testID="confirm-notification-btn"
+            />
+          </View>
+        </QashCard>
+      ) : (
+        <QashCard style={styles.notifEmptyCard}>
+          <View style={styles.notifHeader}>
+            <View style={styles.notifTitleWrap}>
+              <Ionicons name="notifications-outline" size={18} color={colors.primary} />
+              <Text style={styles.notifTitle}>Escucha de notificaciones lista (Android)</Text>
+            </View>
+            <Pressable
+              onPress={() =>
+                simulateIncomingNotification({
+                  app_origen: 'nequi',
+                  tipo: 'gasto',
+                  monto: 22000,
+                  comercio_o_contacto: 'D1 Barrio',
+                  texto_original: 'Nequi: Enviaste $22.000 a D1 Barrio.',
+                })
+              }
+            >
+              <Text style={styles.simLink}>Simular alerta</Text>
+            </Pressable>
+          </View>
+        </QashCard>
+      )}
+
+      {/* Gráfico por categorías */}
+      <QashCard>
+        <View style={styles.sectionHeader}>
+          <Text style={styles.sectionTitle}>Desglose por Categoría</Text>
+          <Text style={styles.sectionHint}>Toca una categoría</Text>
+        </View>
+        {breakdown.length > 0 ? (
+          <CategoryDonutChart
+            items={breakdown}
+            totalSpent={summary.total_gastos}
+            currency={profile.moneda}
+          />
+        ) : (
+          <EmptyState
+            icon="pie-chart-outline"
+            title="Sin gastos aún"
+            subtitle="Registra tu primer gasto con el botón + para ver la gráfica por categoría."
+          />
+        )}
+      </QashCard>
+
+      {/* Movimientos recientes */}
+      <QashCard>
+        <View style={styles.sectionHeader}>
+          <Text style={styles.sectionTitle}>Movimientos Recientes</Text>
+          <Pressable onPress={() => onNavigateTab('history')}>
+            <Text style={styles.linkText}>Ver historial →</Text>
+          </Pressable>
+        </View>
+
+        {recentTransactions.length === 0 ? (
+          <EmptyState
+            icon="receipt-outline"
+            title="Sin movimientos registrados"
+            subtitle="Toca el botón flotante + para registrar un gasto o ingreso."
+          />
+        ) : (
+          <View style={styles.txList}>
+            {recentTransactions.map((tx) => {
+              const cat = categoryMap.get(tx.categoria_id);
+              const isIncome = tx.tipo === 'ingreso';
+              return (
+                <View key={tx.id} style={styles.txRow}>
+                  <View
+                    style={[
+                      styles.txIcon,
+                      { backgroundColor: isIncome ? colors.incomeSoft : colors.expenseSoft },
+                    ]}
+                  >
+                    <Ionicons
+                      name={(cat?.icono as keyof typeof Ionicons.glyphMap) ?? 'cash-outline'}
+                      size={18}
+                      color={cat?.color ?? (isIncome ? colors.income : colors.expense)}
+                    />
+                  </View>
+                  <View style={styles.txInfo}>
+                    <Text style={styles.txDesc} numberOfLines={1}>
+                      {tx.descripcion}
+                    </Text>
+                    <Text style={styles.txMeta} numberOfLines={1}>
+                      {cat?.nombre ?? 'General'}
+                      {tx.ubicacion ? ` · ${tx.ubicacion}` : ''} · {formatShortDate(tx.fecha_registro)}
+                    </Text>
+                  </View>
+                  <View style={styles.txRight}>
+                    <Text
+                      style={[
+                        styles.txAmount,
+                        { color: isIncome ? colors.income : colors.expense },
+                      ]}
+                    >
+                      {isIncome ? '+' : '-'}
+                      {formatCurrency(tx.monto, profile.moneda)}
+                    </Text>
+                    {tx.origen === 'notificacion' && <Text style={styles.txOrigin}>Auto</Text>}
+                  </View>
+                </View>
+              );
+            })}
+          </View>
+        )}
+      </QashCard>
+    </ScrollView>
+  );
+};
+
+const createStyles = (colors: ThemeColors) =>
+  StyleSheet.create({
+    container: {
+      flex: 1,
+      backgroundColor: colors.background,
+    },
+    content: {
+      padding: spacing.lg,
+      paddingBottom: 110,
+      gap: spacing.lg,
+    },
+    headerRow: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+      gap: spacing.sm,
+    },
+    headerActions: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+    },
+    themeToggleBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.sm,
+      borderRadius: radii.pill,
+      backgroundColor: colors.primarySoft,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    themeToggleText: {
+      ...typography.caption,
+      color: colors.primary,
+      fontWeight: '700',
+    },
+    greeting: {
+      ...typography.h1,
+      color: colors.textPrimary,
+    },
+    subtitle: {
+      ...typography.caption,
+      color: colors.textSecondary,
+      marginTop: 2,
+    },
+    avatarButton: {
+      width: 40,
+      height: 40,
+      borderRadius: 20,
+      backgroundColor: colors.primarySoft,
+      borderWidth: 1,
+      borderColor: colors.primary,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    heroCard: {
+      gap: spacing.sm,
+      borderColor: colors.primarySoft,
+    },
+    heroTopRow: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+      gap: spacing.sm,
+      flexWrap: 'wrap',
+    },
+    heroLabel: {
+      ...typography.caption,
+      color: colors.textSecondary,
+      textTransform: 'uppercase',
+      letterSpacing: 0.6,
+    },
+    heroAmount: {
+      ...typography.hero,
+      color: colors.textPrimary,
+    },
+    heroHelper: {
+      ...typography.caption,
+      color: colors.textMuted,
+    },
+    quickActionRow: {
+      flexDirection: 'row',
+      gap: spacing.md,
+      marginTop: spacing.sm,
+    },
+    quickBtn: {
+      flex: 1,
+    },
+    metricsGrid: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: spacing.md,
+    },
+    metricHalf: {
+      width: '48%',
+      flexGrow: 1,
+    },
+    metricCard: {
+      gap: spacing.xs,
+    },
+    iconCircle: {
+      width: 32,
+      height: 32,
+      borderRadius: 16,
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginBottom: 2,
+    },
+    metricLabel: {
+      ...typography.caption,
+      color: colors.textSecondary,
+    },
+    metricValue: {
+      ...typography.h2,
+    },
+    notifCard: {
+      borderColor: colors.accent,
+      gap: spacing.sm,
+    },
+    notifEmptyCard: {
+      paddingVertical: spacing.md,
+    },
+    notifHeader: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+      gap: spacing.sm,
+    },
+    notifTitleWrap: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+      flex: 1,
+    },
+    notifTitle: {
+      ...typography.h3,
+      color: colors.textPrimary,
+      flexShrink: 1,
+    },
+    notifRaw: {
+      ...typography.body,
+      color: colors.textSecondary,
+    },
+    notifAmount: {
+      ...typography.h2,
+      color: colors.textPrimary,
+    },
+    chipScroll: {
+      flexGrow: 0,
+    },
+    catChip: {
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.xs,
+      borderRadius: radii.pill,
+      borderWidth: 1,
+      borderColor: colors.border,
+      marginRight: spacing.sm,
+    },
+    catChipText: {
+      ...typography.caption,
+      color: colors.textPrimary,
+    },
+    notifActions: {
+      flexDirection: 'row',
+      gap: spacing.sm,
+      marginTop: spacing.xs,
+    },
+    notifBtn: {
+      flex: 1,
+    },
+    simLink: {
+      ...typography.caption,
+      color: colors.accent,
+      fontWeight: '700',
+    },
+    sectionHeader: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+      marginBottom: spacing.md,
+    },
+    sectionTitle: {
+      ...typography.h2,
+      color: colors.textPrimary,
+    },
+    sectionHint: {
+      ...typography.caption,
+      color: colors.textMuted,
+    },
+    linkText: {
+      ...typography.caption,
+      color: colors.primary,
+      fontWeight: '700',
+    },
+    txList: {
+      gap: spacing.md,
+    },
+    txRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.md,
+    },
+    txIcon: {
+      width: 38,
+      height: 38,
+      borderRadius: 12,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    txInfo: {
+      flex: 1,
+      gap: 2,
+    },
+    txDesc: {
+      ...typography.h3,
+      color: colors.textPrimary,
+    },
+    txMeta: {
+      ...typography.caption,
+      color: colors.textSecondary,
+    },
+    txRight: {
+      alignItems: 'flex-end',
+    },
+    txAmount: {
+      ...typography.h3,
+      fontWeight: '700',
+    },
+    txOrigin: {
+      ...typography.micro,
+      color: colors.accent,
+    },
+  });

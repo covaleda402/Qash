@@ -494,12 +494,22 @@ describe('Parser Regex Bancario On-Device y Cola Local E2E (Tarea A5)', () => {
 
       expect(await queue.clearAll()).toBe(MAX_PENDING_QUEUE_SIZE);
 
-      // Compatibilidad V2: confirmar ingreso cuando usuarios tiene modo_ahorro_default = 'fijo'
-      await db.execAsync(`
-        ALTER TABLE usuarios ADD COLUMN modo_ahorro_default TEXT NOT NULL DEFAULT 'porcentaje';
-        ALTER TABLE usuarios ADD COLUMN monto_ahorro_default INTEGER NOT NULL DEFAULT 0;
-        UPDATE usuarios SET modo_ahorro_default = 'fijo', monto_ahorro_default = 35000 WHERE id = '${DEFAULT_USER_ID}';
-      `);
+      // Compatibilidad V2: confirmar ingreso cuando usuarios tiene modo_ahorro_default = 'fijo' (evita ALTER duplicado si A3 ya aplicó migración V2)
+      const userCols = await db.getAllAsync<{ name: string }>('PRAGMA table_info(usuarios)');
+      if (!userCols.some((c) => c.name === 'modo_ahorro_default')) {
+        await db.execAsync(
+          "ALTER TABLE usuarios ADD COLUMN modo_ahorro_default TEXT NOT NULL DEFAULT 'porcentaje';",
+        );
+      }
+      if (!userCols.some((c) => c.name === 'monto_ahorro_default')) {
+        await db.execAsync(
+          'ALTER TABLE usuarios ADD COLUMN monto_ahorro_default INTEGER NOT NULL DEFAULT 0;',
+        );
+      }
+      await db.runAsync(
+        "UPDATE usuarios SET modo_ahorro_default = 'fijo', monto_ahorro_default = 35000 WHERE id = ?",
+        [DEFAULT_USER_ID],
+      );
       const v2Income = await queue.ingestRawEvent({
         packageName: 'com.nequi.MobileApp',
         text: 'Recibiste $150.000 de Contrato V2',

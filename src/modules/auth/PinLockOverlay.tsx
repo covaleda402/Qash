@@ -7,6 +7,7 @@ import { radii, spacing, typography, type ThemeColors } from '../../styles/theme
 import { useAppTheme } from '../../styles/useAppTheme';
 import {
   clearPinLockoutState,
+  hasStoredPinHash,
   loadPinLockoutState,
   MAX_PIN_ATTEMPTS_BEFORE_LOCK,
   recordPinFailureAttempt,
@@ -40,6 +41,32 @@ export const PinLockOverlay: React.FC<PinLockOverlayProps> = ({
   const [lockedUntil, setLockedUntil] = useState<number>(0);
   const [stateLoaded, setStateLoaded] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [biometricLabel, setBiometricLabel] = useState('Usar Huella / Rostro');
+
+  useEffect(() => {
+    if (!biometriaEnabled || Platform.OS === 'web') return;
+    let active = true;
+    (async () => {
+      try {
+        const types = await LocalAuthentication.supportedAuthenticationTypesAsync?.();
+        if (!active || !Array.isArray(types)) return;
+        const hasFace = types.includes(LocalAuthentication.AuthenticationType.FACIAL_RECOGNITION);
+        const hasFinger = types.includes(LocalAuthentication.AuthenticationType.FINGERPRINT);
+        if (hasFace && hasFinger) {
+          setBiometricLabel('Usar Huella o Rostro');
+        } else if (hasFace) {
+          setBiometricLabel('Usar Reconocimiento Facial');
+        } else if (hasFinger) {
+          setBiometricLabel('Usar Huella Digital');
+        }
+      } catch {
+        // Mantener etiqueta genérica
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [biometriaEnabled]);
 
   useEffect(() => {
     let active = true;
@@ -125,20 +152,35 @@ export const PinLockOverlay: React.FC<PinLockOverlayProps> = ({
       return;
     }
     if (Platform.OS === 'web') {
-      setErrorMsg('En navegador web usa tu PIN para desbloquear.');
+      setErrorMsg('En navegador web usa tu PIN o contraseña para desbloquear.');
       return;
     }
+    setChecking(true);
     try {
+      const hasHash = await hasStoredPinHash(userId);
+      if (!hasHash) {
+        setErrorMsg(
+          'No se encontró la clave segura vinculada en este dispositivo. El acceso permanece bloqueado.',
+        );
+        return;
+      }
       const hasHardware = await LocalAuthentication.hasHardwareAsync();
       const enrolled = await LocalAuthentication.isEnrolledAsync();
       if (!hasHardware || !enrolled) {
-        setErrorMsg('Biometría no disponible o sin huella/rostro registrado. Usa tu PIN.');
+        setErrorMsg('Biometría no disponible o sin huella/rostro registrado en el dispositivo. Usa tu clave.');
         return;
+      }
+      if (typeof LocalAuthentication.getEnrolledLevelAsync === 'function') {
+        const level = await LocalAuthentication.getEnrolledLevelAsync();
+        if (level < LocalAuthentication.SecurityLevel.BIOMETRIC_WEAK) {
+          setErrorMsg('El dispositivo no tiene nivel biométrico válido configurado. Usa tu clave.');
+          return;
+        }
       }
       onBiometricPromptStateChange?.(true);
       const res = await LocalAuthentication.authenticateAsync({
-        promptMessage: 'Desbloquear Qash',
-        cancelLabel: 'Usar PIN',
+        promptMessage: userName ? `Desbloquear Qash (${userName})` : 'Desbloquear Qash',
+        cancelLabel: 'Usar PIN o contraseña',
         disableDeviceFallback: true,
       });
       if (res.success) {
@@ -147,13 +189,16 @@ export const PinLockOverlay: React.FC<PinLockOverlayProps> = ({
         setLockedUntil(0);
         await clearPinLockoutState(userId);
         onUnlock();
+      } else if (res.error === 'lockout') {
+        setErrorMsg('Sensor biométrico bloqueado temporalmente por el sistema. Usa tu PIN o contraseña.');
       } else {
-        setErrorMsg('Autenticación biométrica cancelada.');
+        setErrorMsg('Autenticación biométrica cancelada o no reconocida.');
       }
     } catch {
-      setErrorMsg('No se pudo iniciar la biometría. Usa tu PIN.');
+      setErrorMsg('No se pudo iniciar la biometría. Usa tu PIN o contraseña.');
     } finally {
       onBiometricPromptStateChange?.(false);
+      setChecking(false);
     }
   };
 
@@ -192,15 +237,16 @@ export const PinLockOverlay: React.FC<PinLockOverlayProps> = ({
         />
         {biometriaEnabled && Platform.OS !== 'web' && (
           <PrimaryButton
-            label="Usar Biometría"
+            label={biometricLabel}
             variant="secondary"
             onPress={handleBiometric}
+            disabled={!stateLoaded || checking}
             testID="pin-biometric-btn"
           />
         )}
         {onSwitchAccount && (
           <PrimaryButton
-            label="Cambiar de cuenta"
+            label="Cerrar sesión"
             variant="ghost"
             onPress={onSwitchAccount}
             testID="pin-switch-account-btn"

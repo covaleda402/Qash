@@ -5,6 +5,7 @@ import { EmptyState } from '../../components/EmptyState';
 import { PrimaryButton } from '../../components/PrimaryButton';
 import { QashCard } from '../../components/QashCard';
 import { StatusBadge } from '../../components/StatusBadge';
+import { UserAvatarBadge } from '../../components/UserAvatarBadge';
 import { useQash } from '../../context/QashProvider';
 import { radii, spacing, typography, type ThemeColors } from '../../styles/theme';
 import { useAppTheme } from '../../styles/useAppTheme';
@@ -78,12 +79,24 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
       contentContainerStyle={styles.content}
       showsVerticalScrollIndicator={false}
     >
-      {/* Encabezado interactivo con cambio rápido de tema */}
+      {/* Encabezado interactivo con avatar y cambio rápido de tema */}
       <View style={styles.headerRow}>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.greeting}>Hola, {profile.nombre.split(' ')[0]}</Text>
-          <Text style={styles.subtitle}>Tu dinero en tiempo real · {profile.moneda}</Text>
-        </View>
+        <Pressable
+          onPress={() => onNavigateTab('profile')}
+          style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: spacing.md }}
+          accessibilityLabel="Ir al perfil de usuario"
+        >
+          <UserAvatarBadge
+            name={profile.nombre}
+            imageUri={profile.avatar_imagen_uri}
+            iconName={profile.avatar_icono}
+            size={44}
+          />
+          <View style={{ flex: 1 }}>
+            <Text style={styles.greeting}>Hola, {profile.nombre.split(' ')[0]}</Text>
+            <Text style={styles.subtitle}>Tu dinero en tiempo real · {profile.moneda}</Text>
+          </View>
+        </Pressable>
 
         <View style={styles.headerActions}>
           <Pressable

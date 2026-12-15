@@ -691,6 +691,15 @@ public class MainApplication extends Application {
         fs.existsSync(path.join(repoRoot, 'android', 'build.gradle')),
       );
 
+      // Fail-closed por defecto [L-03 / A8]: el bus nativo inicia deshabilitado, usa epoch atómico y apaga al invalidar módulo
+      const eventBusKt = fs.readFileSync(path.join(canonicalNativeDir, 'QashNotificationEventBus.kt'), 'utf8');
+      const moduleKt = fs.readFileSync(path.join(canonicalNativeDir, 'QashNotificationModule.kt'), 'utf8');
+      expect(eventBusKt).toContain('AtomicBoolean(false)');
+      expect(eventBusKt).toContain('sessionEpoch');
+      expect(eventBusKt).toContain('sessionEpoch.get() == observedEpoch');
+      expect(moduleKt).toContain('QashNotificationEventBus.setCaptureEnabled(false)');
+      expect(moduleKt).toContain('QashNotificationEventBus.currentEpoch() != expectedEpoch');
+
       expect(() =>
         withQashNotificationListener.copyNativeSourcesToAndroidProject(
           tmpMissingSrc,

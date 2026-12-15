@@ -4,6 +4,7 @@ import android.os.SystemClock
 import java.util.ArrayDeque
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 data class BankNotificationPayload(
   val sourceApp: String,
@@ -30,25 +31,34 @@ object QashNotificationEventBus {
   private val deliveryLock = Any()
   private val pendingBuffer = ArrayDeque<BankNotificationPayload>()
   private val recentKeys = LinkedHashMap<String, Long>(MAX_DEDUPE_CACHE)
-  private val captureEnabled = AtomicBoolean(true)
+  private val captureEnabled = AtomicBoolean(false)
+  private val sessionEpoch = AtomicLong(0L)
 
   private val deliveryExecutor = Executors.newSingleThreadExecutor { runnable ->
     Thread(runnable, "QashNotifDelivery").apply { isDaemon = true }
   }
 
   @Volatile
-  private var dispatcher: ((BankNotificationPayload) -> Boolean)? = null
+  private var dispatcher: ((BankNotificationPayload, Long) -> Boolean)? = null
 
   fun setCaptureEnabled(enabled: Boolean) {
-    captureEnabled.set(enabled)
-    if (!enabled) {
-      clearBuffer()
+    synchronized(deliveryLock) {
+      synchronized(bufferLock) {
+        val wasEnabled = captureEnabled.getAndSet(enabled)
+        if (!enabled || !wasEnabled) {
+          pendingBuffer.clear()
+          recentKeys.clear()
+          sessionEpoch.incrementAndGet()
+        }
+      }
     }
   }
 
   fun isCaptureEnabled(): Boolean = captureEnabled.get()
 
-  fun setDispatcher(handler: ((BankNotificationPayload) -> Boolean)?) {
+  fun currentEpoch(): Long = sessionEpoch.get()
+
+  fun setDispatcher(handler: ((BankNotificationPayload, Long) -> Boolean)?) {
     synchronized(bufferLock) {
       dispatcher = handler
     }
@@ -57,7 +67,7 @@ object QashNotificationEventBus {
     }
   }
 
-  fun clearDispatcherIfMatches(handler: (BankNotificationPayload) -> Boolean) {
+  fun clearDispatcherIfMatches(handler: (BankNotificationPayload, Long) -> Boolean) {
     synchronized(bufferLock) {
       if (dispatcher === handler) {
         dispatcher = null
@@ -66,9 +76,12 @@ object QashNotificationEventBus {
   }
 
   fun clearBuffer() {
-    synchronized(bufferLock) {
-      pendingBuffer.clear()
-      recentKeys.clear()
+    synchronized(deliveryLock) {
+      synchronized(bufferLock) {
+        pendingBuffer.clear()
+        recentKeys.clear()
+        sessionEpoch.incrementAndGet()
+      }
     }
   }
 
@@ -104,13 +117,14 @@ object QashNotificationEventBus {
   }
 
   fun drainBuffer(): List<BankNotificationPayload> {
-    if (!captureEnabled.get()) {
-      clearBuffer()
-      return emptyList()
-    }
     val monoNow = SystemClock.elapsedRealtime()
     synchronized(deliveryLock) {
       synchronized(bufferLock) {
+        if (!captureEnabled.get()) {
+          pendingBuffer.clear()
+          recentKeys.clear()
+          return emptyList()
+        }
         pruneExpiredStateLocked(monoNow)
         if (pendingBuffer.isEmpty()) {
           return emptyList()
@@ -131,24 +145,24 @@ object QashNotificationEventBus {
   private fun flushPendingLocked() {
     synchronized(deliveryLock) {
       while (true) {
-        val (nextItem, activeHandler) = synchronized(bufferLock) {
+        val (nextItem, activeHandler, observedEpoch) = synchronized(bufferLock) {
           pruneExpiredStateLocked(SystemClock.elapsedRealtime())
           val handler = dispatcher
           if (handler == null || pendingBuffer.isEmpty() || !captureEnabled.get()) {
             return
           }
-          pendingBuffer.removeFirst() to handler
+          Triple(pendingBuffer.removeFirst(), handler, sessionEpoch.get())
         }
 
         val delivered = try {
-          activeHandler.invoke(nextItem)
+          activeHandler.invoke(nextItem, observedEpoch)
         } catch (_: Exception) {
           false
         }
 
         if (!delivered) {
           synchronized(bufferLock) {
-            if (captureEnabled.get()) {
+            if (captureEnabled.get() && sessionEpoch.get() == observedEpoch) {
               if (pendingBuffer.size >= MAX_BUFFER_SIZE) {
                 pendingBuffer.removeLast()
               }

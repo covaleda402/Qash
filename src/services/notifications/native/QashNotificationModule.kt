@@ -28,8 +28,8 @@ class QashNotificationModule(
 
   private val jsListenerCount = AtomicInteger(0)
 
-  private val busDispatcher: (BankNotificationPayload) -> Boolean = { payload ->
-    emitToJsIfActive(payload)
+  private val busDispatcher: (BankNotificationPayload, Long) -> Boolean = { payload, expectedEpoch ->
+    emitToJsIfActive(payload, expectedEpoch)
   }
 
   init {
@@ -48,6 +48,7 @@ class QashNotificationModule(
   override fun invalidate() {
     super.invalidate()
     jsListenerCount.set(0)
+    QashNotificationEventBus.setCaptureEnabled(false)
     QashNotificationEventBus.clearDispatcherIfMatches(busDispatcher)
   }
 
@@ -180,8 +181,13 @@ class QashNotificationModule(
     }
   }
 
-  private fun emitToJsIfActive(payload: BankNotificationPayload): Boolean {
-    if (jsListenerCount.get() <= 0 || !reactApplicationContext.hasActiveReactInstance()) {
+  private fun emitToJsIfActive(payload: BankNotificationPayload, expectedEpoch: Long): Boolean {
+    if (
+      jsListenerCount.get() <= 0 ||
+      !QashNotificationEventBus.isCaptureEnabled() ||
+      QashNotificationEventBus.currentEpoch() != expectedEpoch ||
+      !reactApplicationContext.hasActiveReactInstance()
+    ) {
       return false
     }
     return try {

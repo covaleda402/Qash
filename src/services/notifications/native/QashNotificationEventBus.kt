@@ -131,15 +131,13 @@ object QashNotificationEventBus {
   private fun flushPendingLocked() {
     synchronized(deliveryLock) {
       while (true) {
-        val nextItem: BankNotificationPayload
-        val activeHandler: ((BankNotificationPayload) -> Boolean)?
-        synchronized(bufferLock) {
+        val (nextItem, activeHandler) = synchronized(bufferLock) {
           pruneExpiredStateLocked(SystemClock.elapsedRealtime())
-          activeHandler = dispatcher
-          if (activeHandler == null || pendingBuffer.isEmpty() || !captureEnabled.get()) {
+          val handler = dispatcher
+          if (handler == null || pendingBuffer.isEmpty() || !captureEnabled.get()) {
             return
           }
-          nextItem = pendingBuffer.removeFirst()
+          pendingBuffer.removeFirst() to handler
         }
 
         val delivered = try {

@@ -628,7 +628,7 @@ public class MainApplication extends Application {
       ),
     ).toThrow(/Lenguaje no soportado/);
 
-    // Copia de fuentes Kotlin y XML en proyecto temporal + falla ante archivo faltante
+    // Copia de fuentes Kotlin y XML desde fuente única de verdad + falla ante archivo faltante
     const nodeRequire = require as unknown as { resolve: (id: string) => string };
     const repoRoot = path.dirname(nodeRequire.resolve('../../package.json'));
     const canonicalNativeDir = path.join(
@@ -637,28 +637,6 @@ public class MainApplication extends Application {
       'services',
       'notifications',
       'native',
-    );
-    const androidNativeDir = path.join(
-      repoRoot,
-      'android',
-      'app',
-      'src',
-      'main',
-      'java',
-      'com',
-      'adso',
-      'qash',
-      'notifications',
-    );
-    const androidRulesXml = path.join(
-      repoRoot,
-      'android',
-      'app',
-      'src',
-      'main',
-      'res',
-      'xml',
-      'qash_data_extraction_rules.xml',
     );
 
     const tmpPlatformRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'qash-a4-plugin-'));
@@ -693,9 +671,7 @@ public class MainApplication extends Application {
           'utf8',
         );
         const normalizeEol = (s: string) => s.replace(/\r\n/g, '\n');
-        const androidRepoContent = fs.readFileSync(path.join(androidNativeDir, fileName), 'utf8');
         expect(normalizeEol(copiedContent)).toBe(normalizeEol(canonicalContent));
-        expect(normalizeEol(androidRepoContent)).toBe(normalizeEol(canonicalContent));
       }
 
       const generatedXml = fs.readFileSync(
@@ -710,9 +686,10 @@ public class MainApplication extends Application {
         ),
         'utf8',
       );
-      const repoXml = fs.readFileSync(androidRulesXml, 'utf8');
-      expect(repoXml.replace(/\r\n/g, '\n')).toBe(generatedXml.replace(/\r\n/g, '\n'));
       expect(generatedXml).toContain('<data-extraction-rules>');
+      expect(fs.existsSync(path.join(repoRoot, 'android', 'app', 'src', 'main', 'java', 'com', 'adso', 'qash', 'notifications', 'QashNotificationListener.kt'))).toBe(
+        fs.existsSync(path.join(repoRoot, 'android', 'build.gradle')),
+      );
 
       expect(() =>
         withQashNotificationListener.copyNativeSourcesToAndroidProject(

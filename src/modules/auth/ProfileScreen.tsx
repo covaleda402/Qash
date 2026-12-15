@@ -30,7 +30,7 @@ import {
   MAX_PIN_ATTEMPTS_BEFORE_LOCK,
   recordPinFailureAttempt,
   savePinHash,
-  validateNewPin,
+  validateAccessSecret,
   verifyStoredPin,
 } from '../../utils/pinSecurity';
 
@@ -187,9 +187,11 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
 
     try {
       if (enable) {
-        const validation = validateNewPin(newPinInput);
+        const validation = validateAccessSecret(newPinInput);
         if (!validation.valid || !validation.clean) {
-          setPinError(validation.error ?? 'Define primero un PIN seguro de 4 a 6 dígitos.');
+          setPinError(
+            validation.error ?? 'Define primero un PIN (4-6 dígitos) o contraseña (8+ caracteres).',
+          );
           return;
         }
         if (hasPinConfigured) {
@@ -249,9 +251,9 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
     setPinSuccess(null);
 
     try {
-      const validation = validateNewPin(newPinInput);
+      const validation = validateAccessSecret(newPinInput);
       if (!validation.valid || !validation.clean) {
-        setPinError(validation.error ?? 'PIN inválido.');
+        setPinError(validation.error ?? 'PIN o contraseña inválida.');
         return;
       }
       if (hasPinConfigured) {
@@ -547,18 +549,18 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
         <View style={styles.pinBox}>
           {hasPinConfigured && (
             <>
-              <Text style={styles.label}>PIN actual (requerido para cambiar o desactivar)</Text>
+              <Text style={styles.label}>PIN o contraseña actual (requerido para cambiar o desactivar)</Text>
               <TextInput
                 value={currentPinInput}
                 onChangeText={(val) => {
                   setCurrentPinInput(val);
                   if (pinError) setPinError(null);
                 }}
-                placeholder="Ingresa tu PIN actual"
+                placeholder="Ingresa tu PIN o contraseña actual"
                 placeholderTextColor={colors.textMuted}
-                keyboardType="numeric"
+                autoCapitalize="none"
                 secureTextEntry
-                maxLength={6}
+                maxLength={64}
                 style={styles.input}
                 testID="profile-current-pin-input"
               />
@@ -566,7 +568,9 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
           )}
 
           <Text style={styles.label}>
-            {hasPinConfigured ? 'Nuevo PIN de acceso (4-6 dígitos)' : 'PIN de acceso (4-6 dígitos)'}
+            {hasPinConfigured
+              ? 'Nuevo PIN (4-6 dígitos) o Contraseña (8+ chars)'
+              : 'PIN (4-6 dígitos) o Contraseña segura (8+ chars)'}
           </Text>
           <View style={styles.rowGap}>
             <TextInput
@@ -575,11 +579,11 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
                 setNewPinInput(val);
                 if (pinError) setPinError(null);
               }}
-              placeholder="Ej. 5839"
+              placeholder="Ej. 5839 o Qash2026!"
               placeholderTextColor={colors.textMuted}
-              keyboardType="numeric"
+              autoCapitalize="none"
               secureTextEntry
-              maxLength={6}
+              maxLength={64}
               style={[styles.input, { flex: 1 }]}
               testID="profile-pin-input"
             />

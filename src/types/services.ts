@@ -150,7 +150,7 @@ export interface IQashStoreActions {
   createAccount: (input: CreateLocalAccountInput) => Promise<LocalAccountSummary>;
   switchAccount: (accountId: string) => Promise<ActionResult>;
   signOutAccount: () => Promise<void>;
-  deleteAccount: (accountId: string) => Promise<ActionResult>;
+  deleteAccount: (accountId: string, currentPin?: string) => Promise<ActionResult>;
 }
 
 export interface IQashContextValue extends QashSnapshot, IQashStoreActions {

@@ -418,4 +418,94 @@ describe('Flujos funcionales completos de Qash (Módulo B)', () => {
     await fireEvent.press(screen.getByTestId('goal-save-btn'));
     expect(await screen.findByText('Reserva Real')).toBeTruthy();
   });
+
+  test('Seguridad B7 estricta: deleteAccount exige PIN/contraseña, correo enmascarado, fail-closed en snapshot v2 corrupto y contraseña fuerte PBKDF2', async () => {
+    await render(<App />);
+
+    // 1) Crear cuenta protegida con contraseña alfanumérica fuerte (guardada en hash PBKDF2 en SecureStore)
+    await fireEvent.press(await screen.findByTestId('tab-profile'));
+    await fireEvent.press(await screen.findByTestId('profile-switch-account-btn'));
+    expect(await screen.findByTestId('account-switcher-view')).toBeTruthy();
+
+    // En selector sin sesión el correo aparece enmascarado (no en texto completo)
+    expect(screen.queryByText('edwin@qash.app')).toBeNull();
+    expect(screen.getByText(/ed\*\*\*@qash\.app/)).toBeTruthy();
+
+    await fireEvent.press(screen.getByTestId('account-create-open-btn'));
+    await fireEvent.changeText(screen.getByTestId('new-account-name-input'), 'Sofía Segura');
+    await fireEvent.changeText(screen.getByTestId('new-account-email-input'), 'sofia@qash.app');
+    await fireEvent.changeText(screen.getByTestId('new-account-pin-input'), 'QashSegura2026');
+    await fireEvent.press(screen.getByTestId('new-account-submit-btn'));
+
+    expect(await screen.findByText('Qash Bloqueado')).toBeTruthy();
+    await fireEvent.changeText(screen.getByTestId('pin-unlock-input'), 'QashSegura2026');
+    await fireEvent.press(screen.getByTestId('pin-unlock-btn'));
+    expect(await screen.findByText('Hola, Sofía')).toBeTruthy();
+
+    // Verificar en SecureStore mock que la contraseña NO se guardó en claro y usa pbkdf2_sha256$
+    const rawRegistry = await AsyncStorage.getItem('@qash_accounts_registry_v1');
+    expect(rawRegistry).toBeTruthy();
+    const parsedRegistry = JSON.parse(rawRegistry ?? '[]') as Array<{ id: string; nombre: string }>;
+    const sofiaAcc = parsedRegistry.find((a) => a.nombre === 'Sofía Segura');
+    expect(sofiaAcc).toBeDefined();
+    const secureMock = SecureStore as unknown as { __store?: Map<string, string> };
+    const storedHash = secureMock.__store?.get(`qash_pin_hash_v1__${sofiaAcc!.id}`);
+    expect(storedHash).toMatch(/^pbkdf2_sha256\$10000\$/);
+    expect(storedHash).not.toContain('QashSegura2026');
+
+    // 2) Volver al selector e intentar eliminar la cuenta de Sofía sin contraseña o con clave errónea
+    await fireEvent.press(screen.getByTestId('tab-profile'));
+    await fireEvent.press(await screen.findByTestId('profile-switch-account-btn'));
+    expect(await screen.findByTestId('account-switcher-view')).toBeTruthy();
+
+    await fireEvent.press(screen.getByTestId(`account-delete-btn-${sofiaAcc!.id}`));
+    expect(await screen.findByTestId('delete-account-pin-input')).toBeTruthy();
+    await fireEvent.press(screen.getByTestId('confirm-delete-account-btn'));
+    expect(await screen.findByText(/Ingresa el PIN o contraseña actual/)).toBeTruthy();
+
+    await fireEvent.changeText(screen.getByTestId('delete-account-pin-input'), 'ClaveMala99');
+    await fireEvent.press(screen.getByTestId('confirm-delete-account-btn'));
+    expect(await screen.findByText(/PIN o contraseña incorrecta/)).toBeTruthy();
+
+    // Con clave correcta elimina Sofía y limpia su hash en SecureStore
+    await fireEvent.changeText(screen.getByTestId('delete-account-pin-input'), 'QashSegura2026');
+    await fireEvent.press(screen.getByTestId('confirm-delete-account-btn'));
+    await waitFor(() => {
+      expect(screen.queryByText('Sofía Segura')).toBeNull();
+    });
+    expect(secureMock.__store?.get(`qash_pin_hash_v1__${sofiaAcc!.id}`)).toBeUndefined();
+
+    // 3) Snapshot v2 corrupto con cuenta protegida por PIN debe permanecer fail-closed (nunca abrir Dashboard)
+    await AsyncStorage.clear();
+    secureMock.__store?.clear();
+    await savePinHash('7429', 'usr-corrupt');
+    await AsyncStorage.setItem(
+      '@qash_accounts_registry_v1',
+      JSON.stringify([
+        {
+          id: 'usr-corrupt',
+          nombre: 'Cuenta Blindada',
+          email: 'blindada@qash.app',
+          moneda: 'COP',
+          tema: 'claro',
+          pin_habilitado: true,
+          biometria_habilitada: false,
+          created_at: new Date().toISOString(),
+          last_active_at: new Date().toISOString(),
+        },
+      ]),
+    );
+    await AsyncStorage.setItem('@qash_active_account_v1', 'usr-corrupt');
+    await AsyncStorage.setItem('@qash_snapshot_v2_usr-corrupt', '{json-roto');
+
+    await render(<App />);
+    expect(await screen.findByText('Qash Bloqueado')).toBeTruthy();
+    expect(screen.queryByText('Saldo Disponible Real')).toBeNull();
+
+    // 4) ACTIVE_ACCOUNT_KEY huérfano debe enviar al selector de cuentas (sin autologin)
+    await AsyncStorage.setItem('@qash_active_account_v1', 'usr-inexistente');
+    await render(<App />);
+    expect(await screen.findByTestId('account-switcher-view')).toBeTruthy();
+    expect(screen.queryByText('Saldo Disponible Real')).toBeNull();
+  });
 });

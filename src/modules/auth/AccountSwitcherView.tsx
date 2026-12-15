@@ -17,6 +17,14 @@ import { radii, spacing, typography, type ThemeColors } from '../../styles/theme
 import { useAppTheme } from '../../styles/useAppTheme';
 import type { CurrencyCode, LocalAccountSummary, ThemeMode } from '../../types/models';
 
+function maskEmail(email: string): string {
+  const parts = email.trim().split('@');
+  if (parts.length !== 2) return '***';
+  const [local, domain] = parts;
+  const visible = local.slice(0, Math.min(2, local.length));
+  return `${visible}${'*'.repeat(Math.max(3, local.length - visible.length))}@${domain}`;
+}
+
 export const AccountSwitcherView: React.FC = () => {
   const { accounts, createAccount, switchAccount, deleteAccount } = useQash();
   const { colors } = useAppTheme();
@@ -32,6 +40,8 @@ export const AccountSwitcherView: React.FC = () => {
   const [busy, setBusy] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<LocalAccountSummary | null>(null);
+  const [deleteSecret, setDeleteSecret] = useState('');
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const handleSelectAccount = async (accountId: string) => {
     if (busy) return;
@@ -76,12 +86,19 @@ export const AccountSwitcherView: React.FC = () => {
   const handleConfirmDelete = async () => {
     if (!deleteTarget || busy) return;
     setBusy(true);
+    setDeleteError(null);
     setListError(null);
     try {
-      const res = await deleteAccount(deleteTarget.id);
+      const res = await deleteAccount(
+        deleteTarget.id,
+        deleteTarget.pin_habilitado ? deleteSecret : undefined,
+      );
       if (!res.ok) {
-        setListError(res.error ?? 'No se pudo eliminar la cuenta.');
+        setDeleteError(res.error ?? 'No se pudo eliminar la cuenta.');
+        return;
       }
+      setDeleteSecret('');
+      setDeleteError(null);
       setDeleteTarget(null);
     } finally {
       setBusy(false);
@@ -119,11 +136,11 @@ export const AccountSwitcherView: React.FC = () => {
                 </View>
                 <View style={{ flex: 1, gap: 2 }}>
                   <Text style={styles.accountName}>{acc.nombre}</Text>
-                  <Text style={styles.accountEmail}>{acc.email}</Text>
+                  <Text style={styles.accountEmail}>{maskEmail(acc.email)}</Text>
                   <View style={styles.badgesRow}>
                     <StatusBadge label={acc.moneda} tone="neutral" />
                     <StatusBadge
-                      label={acc.pin_habilitado ? 'Con PIN' : 'Sin PIN'}
+                      label={acc.pin_habilitado ? 'Protegida (Hash)' : 'Sin clave'}
                       tone={acc.pin_habilitado ? 'success' : 'warning'}
                     />
                   </View>
@@ -142,7 +159,11 @@ export const AccountSwitcherView: React.FC = () => {
                 />
                 {accounts.length > 1 && (
                   <Pressable
-                    onPress={() => setDeleteTarget(acc)}
+                    onPress={() => {
+                      setDeleteSecret('');
+                      setDeleteError(null);
+                      setDeleteTarget(acc);
+                    }}
                     style={styles.deleteBtn}
                     accessibilityLabel={`Eliminar cuenta ${acc.nombre}`}
                     testID={`account-delete-btn-${acc.id}`}
@@ -244,18 +265,20 @@ export const AccountSwitcherView: React.FC = () => {
               })}
             </View>
 
-            <Text style={styles.label}>PIN de seguridad (opcional, 4 a 6 dígitos)</Text>
+            <Text style={styles.label}>
+              PIN (4-6 dígitos) o Contraseña segura (8+ caracteres) — opcional
+            </Text>
             <TextInput
               value={pin}
               onChangeText={(v) => {
                 setPin(v);
                 if (formError) setFormError(null);
               }}
-              placeholder="Déjalo vacío si no deseas PIN aún"
+              placeholder="Ej. 5839 o Qash2026! (vacío = sin clave)"
               placeholderTextColor={colors.textMuted}
-              keyboardType="numeric"
+              autoCapitalize="none"
               secureTextEntry
-              maxLength={6}
+              maxLength={64}
               style={styles.input}
               testID="new-account-pin-input"
             />
@@ -287,20 +310,48 @@ export const AccountSwitcherView: React.FC = () => {
         visible={Boolean(deleteTarget)}
         animationType="fade"
         transparent
-        onRequestClose={() => setDeleteTarget(null)}
+        onRequestClose={() => {
+          setDeleteSecret('');
+          setDeleteError(null);
+          setDeleteTarget(null);
+        }}
       >
         <View style={styles.backdrop}>
           <View style={styles.dialog}>
             <Text style={styles.modalTitle}>¿Eliminar cuenta local?</Text>
             <Text style={styles.modalSubtitle}>
-              Se borrarán únicamente los datos y el PIN de "{deleteTarget?.nombre}". Las demás
+              Se borrarán únicamente los datos y el acceso de "{deleteTarget?.nombre}". Las demás
               cuentas permanecerán intactas.
             </Text>
+            {deleteTarget?.pin_habilitado && (
+              <>
+                <Text style={styles.label}>Confirma el PIN o contraseña de esta cuenta</Text>
+                <TextInput
+                  value={deleteSecret}
+                  onChangeText={(v) => {
+                    setDeleteSecret(v);
+                    if (deleteError) setDeleteError(null);
+                  }}
+                  placeholder="PIN o contraseña actual"
+                  placeholderTextColor={colors.textMuted}
+                  autoCapitalize="none"
+                  secureTextEntry
+                  maxLength={64}
+                  style={styles.input}
+                  testID="delete-account-pin-input"
+                />
+              </>
+            )}
+            {deleteError && <Text style={styles.errorText}>{deleteError}</Text>}
             <View style={styles.rowGap}>
               <PrimaryButton
                 label="Cancelar"
                 variant="secondary"
-                onPress={() => setDeleteTarget(null)}
+                onPress={() => {
+                  setDeleteSecret('');
+                  setDeleteError(null);
+                  setDeleteTarget(null);
+                }}
                 style={{ flex: 1 }}
               />
               <PrimaryButton

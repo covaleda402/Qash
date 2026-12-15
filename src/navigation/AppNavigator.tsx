@@ -54,18 +54,24 @@ export const AppNavigator: React.FC = () => {
   const [activeTab, setActiveTab] = useState<RootTab>('dashboard');
   const [quickModalOpen, setQuickModalOpen] = useState(false);
   const [quickInitialType, setQuickInitialType] = useState<TransactionType>('gasto');
-  // Fail-closed: bloqueado por defecto hasta hidratar y desbloquear explícitamente si PIN está activo
-  const [unlockedThisSession, setUnlockedThisSession] = useState(false);
+  // Fail-closed: desbloqueado ligado explícitamente al ID de la cuenta autenticada
+  const [unlockedAccountId, setUnlockedAccountId] = useState<string | null>(null);
   const biometricPromptActiveRef = useRef(false);
+  const isUnlockedForCurrent = Boolean(activeAccountId && unlockedAccountId === profile.id);
 
   useEffect(() => {
-    setUnlockedThisSession(false);
     setActiveTab('dashboard');
-  }, [activeAccountId, profile.id]);
+  }, [activeAccountId]);
+
+  useEffect(() => {
+    if (unlockedAccountId !== null && unlockedAccountId !== activeAccountId) {
+      setUnlockedAccountId(null);
+    }
+  }, [activeAccountId, unlockedAccountId]);
 
   useEffect(() => {
     if (!profile.pin_habilitado) {
-      setUnlockedThisSession(false);
+      setUnlockedAccountId(null);
     }
   }, [profile.pin_habilitado]);
 
@@ -76,7 +82,7 @@ export const AppNavigator: React.FC = () => {
         profile.pin_habilitado &&
         !biometricPromptActiveRef.current
       ) {
-        setUnlockedThisSession(false);
+        setUnlockedAccountId(null);
       }
     });
     return () => {
@@ -112,16 +118,18 @@ export const AppNavigator: React.FC = () => {
     );
   }
 
-  if (profile.pin_habilitado && !unlockedThisSession) {
+  if (profile.pin_habilitado && !isUnlockedForCurrent) {
     return (
       <SafeAreaView style={styles.outerSafeArea}>
         <StatusBar style={isDark ? 'light' : 'dark'} />
         <PinLockOverlay
+          key={profile.id}
           userId={profile.id}
           userName={profile.nombre}
           biometriaEnabled={profile.biometria_habilitada}
-          onUnlock={() => setUnlockedThisSession(true)}
+          onUnlock={() => setUnlockedAccountId(profile.id)}
           onSwitchAccount={() => {
+            setUnlockedAccountId(null);
             void signOutAccount();
           }}
           onBiometricPromptStateChange={(active) => {
@@ -178,8 +186,8 @@ export const AppNavigator: React.FC = () => {
           {activeTab === 'savings' && <SavingsScreen />}
           {activeTab === 'profile' && (
             <ProfileScreen
-              onLockNow={() => setUnlockedThisSession(false)}
-              onPinConfigured={() => setUnlockedThisSession(true)}
+              onLockNow={() => setUnlockedAccountId(null)}
+              onPinConfigured={() => setUnlockedAccountId(profile.id)}
             />
           )}
         </View>

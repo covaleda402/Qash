@@ -97,8 +97,8 @@ function isValidTransaction(t: unknown): t is Transaction {
   ) {
     return false;
   }
-  if (item.ahorro_asignado !== undefined) {
-    if (!isNonNegativeFinite(item.ahorro_asignado) || item.ahorro_asignado > item.monto) {
+  if (typeof item.ahorro_asignado === 'number') {
+    if (!Number.isFinite(item.ahorro_asignado) || item.ahorro_asignado < 0 || item.ahorro_asignado > item.monto) {
       return false;
     }
     if (item.tipo === 'gasto' && item.ahorro_asignado > 0) {

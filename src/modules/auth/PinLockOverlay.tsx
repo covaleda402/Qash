@@ -166,8 +166,8 @@ export const PinLockOverlay: React.FC<PinLockOverlayProps> = ({
         <Text style={styles.title}>Qash Bloqueado</Text>
         <Text style={styles.subtitle}>
           {userName
-            ? `Ingresa el PIN de ${userName} para ver sus finanzas`
-            : 'Ingresa tu PIN de seguridad para ver tus finanzas'}
+            ? `Ingresa el PIN o contraseña de ${userName} para ver sus finanzas`
+            : 'Ingresa tu PIN o contraseña para ver tus finanzas'}
         </Text>
         <TextInput
           value={pinInput}
@@ -175,11 +175,11 @@ export const PinLockOverlay: React.FC<PinLockOverlayProps> = ({
             setPinInput(val);
             if (errorMsg) setErrorMsg(null);
           }}
-          placeholder="••••"
+          placeholder="PIN o contraseña"
           placeholderTextColor={colors.textMuted}
-          keyboardType="numeric"
+          autoCapitalize="none"
           secureTextEntry
-          maxLength={6}
+          maxLength={64}
           style={styles.input}
           testID="pin-unlock-input"
         />

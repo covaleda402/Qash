@@ -312,6 +312,14 @@ export function isWeakPin(rawPin: string): boolean {
   return false;
 }
 
+export function isWeakPassword(rawPassword: string): boolean {
+  const lower = rawPassword.trim().toLowerCase();
+  if (lower.length < 8) return true;
+  if (['password', '12345678', 'qwerty12', 'admin123', 'qash1234'].includes(lower)) return true;
+  if (/^(.)\1+$/.test(lower)) return true;
+  return false;
+}
+
 export function validateNewPin(rawPin: string): {
   valid: boolean;
   clean?: string;
@@ -328,6 +336,40 @@ export function validateNewPin(rawPin: string): {
     };
   }
   return { valid: true, clean };
+}
+
+export function validateAccessSecret(rawSecret: string): {
+  valid: boolean;
+  clean?: string;
+  kind?: 'pin' | 'password';
+  error?: string;
+} {
+  if (typeof rawSecret !== 'string') {
+    return { valid: false, error: 'Ingresa un PIN o contraseña válida.' };
+  }
+  const clean = rawSecret.trim();
+  if (!clean) {
+    return { valid: false, error: 'El PIN o contraseña no puede estar vacío.' };
+  }
+  if (/^\d+$/.test(clean)) {
+    const pinCheck = validateNewPin(clean);
+    return pinCheck.valid
+      ? { valid: true, clean: pinCheck.clean, kind: 'pin' }
+      : { valid: false, error: pinCheck.error };
+  }
+  if (clean.length < 8 || clean.length > 64) {
+    return {
+      valid: false,
+      error: 'La contraseña debe tener entre 8 y 64 caracteres (o usa PIN numérico de 4 a 6 dígitos).',
+    };
+  }
+  if (!/[a-zA-Z]/.test(clean) || !/\d/.test(clean) || isWeakPassword(clean)) {
+    return {
+      valid: false,
+      error: 'Usa al menos 8 caracteres combinando letras y números (evita claves obvias).',
+    };
+  }
+  return { valid: true, clean, kind: 'password' };
 }
 
 function constantTimeEqual(a: string, b: string): boolean {
@@ -440,6 +482,10 @@ export async function loadPinLockoutState(userId?: string): Promise<PinLockoutSt
   let raw = await getSecureItem(scopedKey);
   if (!raw && scopedKey !== PIN_LOCKOUT_KEY && isLegacyCapableAccount(userId)) {
     raw = await getSecureItem(PIN_LOCKOUT_KEY);
+    if (raw) {
+      await setSecureItem(scopedKey, raw);
+      await deleteSecureItem(PIN_LOCKOUT_KEY);
+    }
   }
   if (!raw) return { failedAttempts: 0, lockedUntil: 0 };
   try {

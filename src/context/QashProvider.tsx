@@ -52,8 +52,11 @@ import {
   clearPinLockoutState,
   clearStoredPinHash,
   hasStoredPinHash,
+  loadPinLockoutState,
+  recordPinFailureAttempt,
   savePinHash,
-  validateNewPin,
+  validateAccessSecret,
+  verifyStoredPin,
 } from '../utils/pinSecurity';
 
 const LEGACY_STORAGE_KEY = '@qash_snapshot_v1';
@@ -174,36 +177,61 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
       accountId: string,
       summaryMeta?: LocalAccountSummary,
     ): Promise<{ snapshot: QashSnapshot; errorMsg: string | null }> => {
+      let hasPinInSecureStore = false;
+      try {
+        hasPinInSecureStore = await hasStoredPinHash(accountId);
+      } catch {
+        hasPinInSecureStore = Boolean(summaryMeta?.pin_habilitado);
+      }
+      const preservePinEnabled = Boolean(summaryMeta?.pin_habilitado || hasPinInSecureStore);
+      const preserveBioEnabled = Boolean(preservePinEnabled && summaryMeta?.biometria_habilitada);
+
+      const buildSafeFallback = () => {
+        if (accountId === DEFAULT_ACCOUNT_ID && !summaryMeta) {
+          const seeded = createInitialSeedSnapshot();
+          return sanitizeSnapshotForPersistence({
+            ...seeded,
+            profile: {
+              ...seeded.profile,
+              pin_habilitado: preservePinEnabled,
+              biometria_habilitada: preserveBioEnabled,
+            },
+          });
+        }
+        const empty = createEmptySnapshotForAccount({
+          id: accountId,
+          nombre: summaryMeta?.nombre ?? 'Usuario Qash',
+          email: summaryMeta?.email ?? 'usuario@qash.app',
+          moneda: summaryMeta?.moneda ?? 'COP',
+          tema: summaryMeta?.tema ?? 'claro',
+          pin_habilitado: preservePinEnabled,
+        });
+        empty.profile.biometria_habilitada = preserveBioEnabled;
+        return empty;
+      };
+
       const raw = await AsyncStorage.getItem(getAccountSnapshotKey(accountId));
       if (!raw) {
-        const fallback =
-          accountId === DEFAULT_ACCOUNT_ID
-            ? createInitialSeedSnapshot()
-            : createEmptySnapshotForAccount({
-                id: accountId,
-                nombre: summaryMeta?.nombre ?? 'Usuario Qash',
-                email: summaryMeta?.email ?? 'usuario@qash.app',
-                moneda: summaryMeta?.moneda ?? 'COP',
-                tema: summaryMeta?.tema ?? 'claro',
-                pin_habilitado: summaryMeta?.pin_habilitado ?? false,
-              });
-        return { snapshot: fallback, errorMsg: null };
+        return {
+          snapshot: buildSafeFallback(),
+          errorMsg: preservePinEnabled && !hasPinInSecureStore
+            ? 'El bloqueo por PIN está activo, pero no se encontró la clave segura en este dispositivo. El acceso permanece bloqueado por seguridad.'
+            : null,
+        };
       }
 
-      const parsed: unknown = JSON.parse(raw);
-      if (!isValidSnapshot(parsed)) {
-        const fallback =
-          accountId === DEFAULT_ACCOUNT_ID
-            ? createInitialSeedSnapshot()
-            : createEmptySnapshotForAccount({
-                id: accountId,
-                nombre: summaryMeta?.nombre ?? 'Usuario Qash',
-                email: summaryMeta?.email ?? 'usuario@qash.app',
-                moneda: summaryMeta?.moneda ?? 'COP',
-                tema: summaryMeta?.tema ?? 'claro',
-              });
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
         return {
-          snapshot: fallback,
+          snapshot: buildSafeFallback(),
+          errorMsg: 'Los datos locales tenían un formato inválido; se cargó una copia segura.',
+        };
+      }
+      if (!isValidSnapshot(parsed)) {
+        return {
+          snapshot: buildSafeFallback(),
           errorMsg: 'Los datos locales tenían un formato inválido; se cargó una copia segura.',
         };
       }
@@ -257,16 +285,19 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
               const storedActive = await AsyncStorage.getItem(ACTIVE_ACCOUNT_KEY);
               if (!active) return;
 
-              // Token explícito (o cadena vacía previa) indica cierre de sesión; mostrar selector sin exponer datos.
-              if (storedActive === SIGNED_OUT_SENTINEL || storedActive === '') {
+              // Si falta ACTIVE_ACCOUNT_KEY, fue cerrado o es huérfano: fail-closed al selector sin autologin.
+              const targetSummary =
+                storedActive && storedActive !== SIGNED_OUT_SENTINEL
+                  ? validAccounts.find((a) => a.id === storedActive)
+                  : undefined;
+
+              if (!targetSummary) {
                 accountsRef.current = validAccounts;
                 setAccounts(validAccounts);
                 enterGuestState();
                 return;
               }
 
-              const targetSummary =
-                validAccounts.find((a) => a.id === storedActive) ?? validAccounts[0];
               const hydratedAcc = await hydrateAccountSnapshot(targetSummary.id, targetSummary);
               if (!active) return;
 
@@ -294,7 +325,12 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
         let initialErr: string | null = null;
 
         if (rawLegacy) {
-          const parsed: unknown = JSON.parse(rawLegacy);
+          let parsed: unknown = null;
+          try {
+            parsed = JSON.parse(rawLegacy);
+          } catch {
+            parsed = null;
+          }
           if (isValidSnapshot(parsed)) {
             const legacyPin = parsed.profile.pin_codigo;
             const targetId = parsed.profile.id || DEFAULT_ACCOUNT_ID;
@@ -324,6 +360,20 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
           } else {
             initialErr =
               'Los datos locales tenían un formato inválido; se cargó una copia segura.';
+            try {
+              const hasHash = await hasStoredPinHash(DEFAULT_ACCOUNT_ID);
+              if (hasHash) {
+                initialSnap = sanitizeSnapshotForPersistence({
+                  ...initialSnap,
+                  profile: { ...initialSnap.profile, pin_habilitado: true },
+                });
+              }
+            } catch {
+              initialSnap = sanitizeSnapshotForPersistence({
+                ...initialSnap,
+                profile: { ...initialSnap.profile, pin_habilitado: true },
+              });
+            }
           }
         }
 
@@ -332,6 +382,9 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
         await AsyncStorage.setItem(getAccountSnapshotKey(primaryId), JSON.stringify(initialSnap));
         await AsyncStorage.setItem(ACCOUNTS_REGISTRY_KEY, JSON.stringify([primarySummary]));
         await AsyncStorage.setItem(ACTIVE_ACCOUNT_KEY, primaryId);
+        if (rawLegacy !== null) {
+          await AsyncStorage.removeItem(LEGACY_STORAGE_KEY);
+        }
 
         if (active) {
           accountsRef.current = [primarySummary];
@@ -346,6 +399,7 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
       } catch (error) {
         console.error('[QashProvider] Error hidratando datos locales:', error);
         if (active) {
+          enterGuestState();
           setStorageError('No se pudo leer el almacenamiento local; se cargó una copia segura.');
         }
       } finally {
@@ -357,13 +411,13 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => {
       active = false;
     };
-  }, [hydrateAccountSnapshot]);
+  }, [enterGuestState, hydrateAccountSnapshot]);
 
-  const persist = useCallback((updater: (prev: QashSnapshot) => QashSnapshot) => {
-    const currentId = activeAccountIdRef.current;
-    if (!currentId) return;
-    setSnapshot((prev) => {
-      const next = sanitizeSnapshotForPersistence(updater(prev));
+  const persist = useCallback(
+    (updater: (prev: QashSnapshot) => QashSnapshot) => {
+      const targetId = activeAccountIdRef.current;
+      if (!targetId) return;
+      const next = sanitizeSnapshotForPersistence(updater(snapshotRef.current));
       snapshotRef.current = next;
       const nextRegistry = accountsRef.current.some((a) => a.id === next.profile.id)
         ? accountsRef.current.map((a) =>
@@ -371,20 +425,22 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
           )
         : accountsRef.current;
       accountsRef.current = nextRegistry;
+      setSnapshot(next);
       setAccounts(nextRegistry);
 
-      writeQueueRef.current = writeQueueRef.current
-        .then(async () => {
-          await AsyncStorage.setItem(getAccountSnapshotKey(currentId), JSON.stringify(next));
-          await AsyncStorage.setItem(ACCOUNTS_REGISTRY_KEY, JSON.stringify(nextRegistry));
-        })
-        .catch((error) => {
-          console.error('[QashProvider] Error guardando en AsyncStorage:', error);
-          setStorageError('No se pudo guardar localmente en el almacenamiento del dispositivo.');
-        });
-      return next;
-    });
-  }, []);
+      void enqueueStorageOp(async () => {
+        if (activeAccountIdRef.current !== targetId) {
+          return;
+        }
+        await AsyncStorage.setItem(getAccountSnapshotKey(targetId), JSON.stringify(next));
+        await AsyncStorage.setItem(ACCOUNTS_REGISTRY_KEY, JSON.stringify(accountsRef.current));
+      }).catch((error) => {
+        console.error('[QashProvider] Error guardando en AsyncStorage:', error);
+        setStorageError('No se pudo guardar localmente en el almacenamiento del dispositivo.');
+      });
+    },
+    [enqueueStorageOp],
+  );
 
   const addTransaction = useCallback(
     (input: CreateTransactionInput): Transaction => {
@@ -639,9 +695,12 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!Number.isFinite(safeAmount) || safeAmount <= 0 || safeAmount > MAX_SAFE_MONETARY_AMOUNT) {
         return { ok: false, error: 'Ingresa un monto válido dentro del rango permitido.' };
       }
-      const targetExists = snapshotRef.current.savingsGoals.some((g) => g.id === goalId);
-      if (!targetExists) {
+      const targetGoal = snapshotRef.current.savingsGoals.find((g) => g.id === goalId);
+      if (!targetGoal) {
         return { ok: false, error: 'Meta de ahorro no encontrada.' };
+      }
+      if (targetGoal.monto_actual + safeAmount > MAX_SAFE_MONETARY_AMOUNT) {
+        return { ok: false, error: 'El monto acumulado de la meta supera el rango permitido.' };
       }
 
       const capacity = computeGoalFundingCapacity(snapshotRef.current, safeAmount);
@@ -652,27 +711,14 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
       }
 
-      let insufficientInsideState = false;
-      persist((prev) => {
-        const latestGoal = prev.savingsGoals.find((g) => g.id === goalId);
-        if (!latestGoal) return prev;
-        const latestCapacity = computeGoalFundingCapacity(prev, safeAmount);
-        if (!latestCapacity.ok) {
-          insufficientInsideState = true;
-          return prev;
-        }
-        return {
-          ...prev,
-          savingsGoals: prev.savingsGoals.map((goal) =>
-            goal.id === goalId
-              ? { ...goal, monto_actual: goal.monto_actual + safeAmount }
-              : goal,
-          ),
-        };
-      });
-      if (insufficientInsideState) {
-        return { ok: false, error: 'El aporte supera tu saldo disponible actual.' };
-      }
+      persist((prev) => ({
+        ...prev,
+        savingsGoals: prev.savingsGoals.map((goal) =>
+          goal.id === goalId
+            ? { ...goal, monto_actual: goal.monto_actual + safeAmount }
+            : goal,
+        ),
+      }));
       return { ok: true };
     },
     [persist],
@@ -748,7 +794,16 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
         safePatch.nombre = patch.nombre.trim().slice(0, 80);
       }
       if (typeof patch.email === 'string' && isValidEmail(patch.email.trim())) {
-        safePatch.email = patch.email.trim().slice(0, 120);
+        const candidateEmail = patch.email.trim().toLowerCase().slice(0, 120);
+        const currentId = snapshotRef.current.profile.id;
+        const emailTaken = accountsRef.current.some(
+          (acc) => acc.id !== currentId && acc.email.trim().toLowerCase() === candidateEmail,
+        );
+        if (emailTaken) {
+          setStorageError('Ese correo electrónico ya pertenece a otra cuenta registrada.');
+          return;
+        }
+        safePatch.email = candidateEmail;
       }
       if (patch.moneda === 'COP' || patch.moneda === 'USD' || patch.moneda === 'EUR') {
         safePatch.moneda = patch.moneda;
@@ -978,9 +1033,9 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const rawPin = input.pin?.trim() ?? '';
       let hasPin = false;
       if (rawPin.length > 0) {
-        const check = validateNewPin(rawPin);
+        const check = validateAccessSecret(rawPin);
         if (!check.valid || !check.clean) {
-          throw new Error(check.error ?? 'El PIN inicial no es válido.');
+          throw new Error(check.error ?? 'La clave o PIN inicial no es válido.');
         }
         hasPin = true;
       }
@@ -1089,7 +1144,7 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [enqueueStorageOp, enterGuestState]);
 
   const deleteAccount = useCallback(
-    async (accountId: string): Promise<ActionResult> => {
+    async (accountId: string, currentPin?: string): Promise<ActionResult> => {
       try {
         return await enqueueStorageOp(async () => {
           const currentList = accountsRef.current;
@@ -1102,6 +1157,50 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
               ok: false,
               error: 'Debe permanecer al menos una cuenta registrada en el dispositivo.',
             };
+          }
+
+          let hasHash = false;
+          try {
+            hasHash = await hasStoredPinHash(accountId);
+          } catch {
+            return {
+              ok: false,
+              error: 'No se pudo verificar el almacenamiento seguro de la cuenta.',
+            };
+          }
+
+          if (target.pin_habilitado || hasHash) {
+            const candidate = typeof currentPin === 'string' ? currentPin.trim() : '';
+            if (!candidate) {
+              return {
+                ok: false,
+                error: 'Ingresa el PIN o contraseña actual de esta cuenta para eliminarla.',
+              };
+            }
+            const lockState = await loadPinLockoutState(accountId);
+            const now = Date.now();
+            if (lockState.lockedUntil > now) {
+              const secs = Math.ceil((lockState.lockedUntil - now) / 1000);
+              return {
+                ok: false,
+                error: `Demasiados intentos fallidos. Espera ${secs}s para eliminar esta cuenta.`,
+              };
+            }
+            const validSecret = await verifyStoredPin(candidate, accountId);
+            if (!validSecret) {
+              const failure = await recordPinFailureAttempt(accountId);
+              if (failure.lockedUntil > Date.now()) {
+                return {
+                  ok: false,
+                  error: `Clave incorrecta (${failure.failedAttempts}). Bloqueado por ${failure.lockDurationSeconds}s.`,
+                };
+              }
+              return {
+                ok: false,
+                error: `PIN o contraseña incorrecta para eliminar la cuenta (${failure.failedAttempts}/5).`,
+              };
+            }
+            await clearPinLockoutState(accountId);
           }
 
           const remaining = currentList.filter((a) => a.id !== accountId);

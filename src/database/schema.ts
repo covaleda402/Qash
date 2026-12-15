@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export const PRAGMA_STATEMENTS = [
   'PRAGMA foreign_keys = ON;',
@@ -154,10 +154,60 @@ export const MIGRATION_V2_STATEMENTS = [
    WHERE monto_actual > 0;`,
 ] as const;
 
+export const MIGRATION_V3_STATEMENTS = [
+  `ALTER TABLE categorias
+   ADD COLUMN usuario_id TEXT REFERENCES usuarios(id) ON DELETE CASCADE;`,
+  `CREATE INDEX IF NOT EXISTS idx_categorias_usuario
+    ON categorias (usuario_id, tipo);`,
+  `CREATE TABLE IF NOT EXISTS categorias_ocultas_usuario (
+    usuario_id TEXT NOT NULL,
+    categoria_id TEXT NOT NULL,
+    PRIMARY KEY (usuario_id, categoria_id),
+    FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE CASCADE,
+    FOREIGN KEY (categoria_id) REFERENCES categorias(id) ON DELETE CASCADE
+  );`,
+  `CREATE TABLE IF NOT EXISTS notificaciones_pendientes_v3 (
+    id TEXT PRIMARY KEY,
+    usuario_id TEXT NOT NULL,
+    app_origen TEXT NOT NULL CHECK (app_origen IN ('nequi', 'daviplata', 'bancolombia')),
+    tipo TEXT NOT NULL CHECK (tipo IN ('ingreso', 'gasto')),
+    monto INTEGER NOT NULL CHECK (monto > 0),
+    comercio_o_contacto TEXT,
+    texto_original TEXT NOT NULL,
+    fecha_detectada TEXT NOT NULL,
+    dedupe_key TEXT,
+    UNIQUE (usuario_id, dedupe_key),
+    FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE CASCADE
+  );`,
+  `INSERT INTO notificaciones_pendientes_v3 (
+     id, usuario_id, app_origen, tipo, monto, comercio_o_contacto,
+     texto_original, fecha_detectada, dedupe_key
+   )
+   SELECT
+     np.id,
+     COALESCE(
+       (SELECT u.id FROM usuarios u WHERE u.id = 'user-1' LIMIT 1),
+       (SELECT u.id FROM usuarios u ORDER BY u.rowid ASC LIMIT 1)
+     ),
+     np.app_origen,
+     np.tipo,
+     np.monto,
+     np.comercio_o_contacto,
+     np.texto_original,
+     np.fecha_detectada,
+     np.dedupe_key
+   FROM notificaciones_pendientes np;`,
+  `DROP TABLE notificaciones_pendientes;`,
+  `ALTER TABLE notificaciones_pendientes_v3 RENAME TO notificaciones_pendientes;`,
+  `CREATE INDEX IF NOT EXISTS idx_notificaciones_usuario_fecha
+    ON notificaciones_pendientes (usuario_id, fecha_detectada DESC);`,
+] as const;
+
 export const DATABASE_MIGRATIONS: ReadonlyArray<{
   version: number;
   statements: readonly string[];
 }> = [
   { version: 1, statements: MIGRATION_V1_STATEMENTS },
   { version: 2, statements: MIGRATION_V2_STATEMENTS },
+  { version: 3, statements: MIGRATION_V3_STATEMENTS },
 ];

@@ -1,5 +1,12 @@
 import * as ExpoCrypto from 'expo-crypto';
-import { DEFAULT_USER_ID, type IQashDatabase } from '../../database';
+import {
+  assertSafeUserId,
+  assertUserExists,
+  assertVisibleCategoryForUser,
+  DEFAULT_USER_ID,
+  hasTableColumn,
+  type IQashDatabase,
+} from '../../database';
 import type {
   BankNotificationSource,
   PendingNotificationItem,
@@ -72,13 +79,19 @@ export interface ConfirmNotificationResult {
 }
 
 export interface IPendingNotificationQueueService {
-  enqueueParsed(parsed: ParsedBankNotification): Promise<EnqueueNotificationResult>;
-  ingestRawEvent(rawEvent: BankNotificationParseInput): Promise<IngestRawNotificationResult>;
-  listPending(limit?: number): Promise<PendingNotificationItem[]>;
-  getById(notificationId: string): Promise<PendingNotificationItem | null>;
+  enqueueParsed(
+    parsed: ParsedBankNotification,
+    usuarioId?: string,
+  ): Promise<EnqueueNotificationResult>;
+  ingestRawEvent(
+    rawEvent: BankNotificationParseInput,
+    usuarioId?: string,
+  ): Promise<IngestRawNotificationResult>;
+  listPending(limit?: number, usuarioId?: string): Promise<PendingNotificationItem[]>;
+  getById(notificationId: string, usuarioId?: string): Promise<PendingNotificationItem | null>;
   confirmNotification(input: ConfirmPendingNotificationInput): Promise<ConfirmNotificationResult>;
-  dismissNotification(notificationId: string): Promise<boolean>;
-  clearAll(): Promise<number>;
+  dismissNotification(notificationId: string, usuarioId?: string): Promise<boolean>;
+  clearAll(usuarioId?: string): Promise<number>;
 }
 
 function generateSecureId(prefix: string): string {
@@ -160,7 +173,26 @@ function mapPendingRow(row: PendingNotificationRow): PendingNotificationItem {
 export class PendingNotificationQueueService implements IPendingNotificationQueueService {
   constructor(private readonly db: IQashDatabase) {}
 
-  private async trimOverflowLocked(): Promise<void> {
+  private async hasNotifUserScopeLocked(): Promise<boolean> {
+    return await hasTableColumn(this.db, 'notificaciones_pendientes', 'usuario_id');
+  }
+
+  private async trimOverflowLocked(safeUsuarioId: string, hasUserScope: boolean): Promise<void> {
+    if (hasUserScope) {
+      await this.db.runAsync(
+        `DELETE FROM notificaciones_pendientes
+         WHERE usuario_id = ?
+           AND id NOT IN (
+             SELECT id FROM notificaciones_pendientes
+             WHERE usuario_id = ?
+             ORDER BY fecha_detectada DESC, rowid DESC
+             LIMIT ?
+           )`,
+        [safeUsuarioId, safeUsuarioId, MAX_PENDING_QUEUE_SIZE],
+      );
+      return;
+    }
+
     await this.db.runAsync(
       `DELETE FROM notificaciones_pendientes
        WHERE id NOT IN (
@@ -191,7 +223,11 @@ export class PendingNotificationQueueService implements IPendingNotificationQueu
     return user;
   }
 
-  async enqueueParsed(parsed: ParsedBankNotification): Promise<EnqueueNotificationResult> {
+  async enqueueParsed(
+    parsed: ParsedBankNotification,
+    usuarioId: string = DEFAULT_USER_ID,
+  ): Promise<EnqueueNotificationResult> {
+    const safeUsuarioId = assertSafeUserId(usuarioId, 'usuario_id');
     if (
       !parsed ||
       typeof parsed !== 'object' ||
@@ -222,37 +258,68 @@ export class PendingNotificationQueueService implements IPendingNotificationQueu
     let result: EnqueueNotificationResult = { enqueued: false, reason: 'duplicate', item: null };
 
     await this.db.withTransactionAsync(async () => {
+      await assertUserExists(this.db, safeUsuarioId);
+      const hasUserScope = await this.hasNotifUserScopeLocked();
+      if (!hasUserScope && safeUsuarioId !== DEFAULT_USER_ID) {
+        throw new Error('Se requiere esquema V3 para encolar notificaciones por cuenta.');
+      }
+
       const existing = await this.db.getFirstAsync<PendingNotificationRow>(
-        `SELECT id, app_origen, tipo, monto, comercio_o_contacto, texto_original, fecha_detectada, dedupe_key
-         FROM notificaciones_pendientes
-         WHERE dedupe_key = ?`,
-        [dedupeKey],
+        hasUserScope
+          ? `SELECT id, app_origen, tipo, monto, comercio_o_contacto, texto_original, fecha_detectada, dedupe_key
+             FROM notificaciones_pendientes
+             WHERE usuario_id = ? AND dedupe_key = ?`
+          : `SELECT id, app_origen, tipo, monto, comercio_o_contacto, texto_original, fecha_detectada, dedupe_key
+             FROM notificaciones_pendientes
+             WHERE dedupe_key = ?`,
+        hasUserScope ? [safeUsuarioId, dedupeKey] : [dedupeKey],
       );
       if (existing) {
         result = { enqueued: false, reason: 'duplicate', item: mapPendingRow(existing) };
         return;
       }
 
-      await this.db.runAsync(
-        `INSERT INTO notificaciones_pendientes (
-          id, app_origen, tipo, monto, comercio_o_contacto, texto_original, fecha_detectada, dedupe_key
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          id,
-          parsed.sourceApp,
-          parsed.type,
-          parsed.amount,
-          counterparty ?? null,
-          originalText,
-          fechaDetectada,
-          dedupeKey,
-        ],
-      );
-      await this.trimOverflowLocked();
+      if (hasUserScope) {
+        await this.db.runAsync(
+          `INSERT INTO notificaciones_pendientes (
+            id, usuario_id, app_origen, tipo, monto, comercio_o_contacto, texto_original, fecha_detectada, dedupe_key
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            id,
+            safeUsuarioId,
+            parsed.sourceApp,
+            parsed.type,
+            parsed.amount,
+            counterparty ?? null,
+            originalText,
+            fechaDetectada,
+            dedupeKey,
+          ],
+        );
+      } else {
+        await this.db.runAsync(
+          `INSERT INTO notificaciones_pendientes (
+            id, app_origen, tipo, monto, comercio_o_contacto, texto_original, fecha_detectada, dedupe_key
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            id,
+            parsed.sourceApp,
+            parsed.type,
+            parsed.amount,
+            counterparty ?? null,
+            originalText,
+            fechaDetectada,
+            dedupeKey,
+          ],
+        );
+      }
+      await this.trimOverflowLocked(safeUsuarioId, hasUserScope);
 
       const retained = await this.db.getFirstAsync<{ id: string }>(
-        'SELECT id FROM notificaciones_pendientes WHERE id = ?',
-        [id],
+        hasUserScope
+          ? 'SELECT id FROM notificaciones_pendientes WHERE id = ? AND usuario_id = ?'
+          : 'SELECT id FROM notificaciones_pendientes WHERE id = ?',
+        hasUserScope ? [id, safeUsuarioId] : [id],
       );
       if (!retained) {
         result = { enqueued: false, reason: 'invalid', item: null };
@@ -276,12 +343,16 @@ export class PendingNotificationQueueService implements IPendingNotificationQueu
     return result;
   }
 
-  async ingestRawEvent(rawEvent: BankNotificationParseInput): Promise<IngestRawNotificationResult> {
+  async ingestRawEvent(
+    rawEvent: BankNotificationParseInput,
+    usuarioId: string = DEFAULT_USER_ID,
+  ): Promise<IngestRawNotificationResult> {
+    const safeUsuarioId = assertSafeUserId(usuarioId, 'usuario_id');
     const parsed = parseBankNotification(rawEvent);
     if (!parsed) {
       return { parsed: null, enqueued: false, reason: 'unrecognized', item: null };
     }
-    const enq = await this.enqueueParsed(parsed);
+    const enq = await this.enqueueParsed(parsed, safeUsuarioId);
     return {
       parsed,
       enqueued: enq.enqueued,
@@ -290,32 +361,60 @@ export class PendingNotificationQueueService implements IPendingNotificationQueu
     };
   }
 
-  async listPending(limit: number = 50): Promise<PendingNotificationItem[]> {
+  async listPending(
+    limit: number = 50,
+    usuarioId: string = DEFAULT_USER_ID,
+  ): Promise<PendingNotificationItem[]> {
+    const safeUsuarioId = assertSafeUserId(usuarioId, 'usuario_id');
     const safeLimit =
       Number.isInteger(limit) && limit > 0 ? Math.min(limit, MAX_PENDING_QUEUE_SIZE) : 50;
     let items: PendingNotificationItem[] = [];
     await this.db.withTransactionAsync(async () => {
+      const hasUserScope = await this.hasNotifUserScopeLocked();
+      if (!hasUserScope && safeUsuarioId !== DEFAULT_USER_ID) {
+        items = [];
+        return;
+      }
       const rows = await this.db.getAllAsync<PendingNotificationRow>(
-        `SELECT id, app_origen, tipo, monto, comercio_o_contacto, texto_original, fecha_detectada, dedupe_key
-         FROM notificaciones_pendientes
-         ORDER BY fecha_detectada DESC, rowid DESC
-         LIMIT ?`,
-        [safeLimit],
+        hasUserScope
+          ? `SELECT id, app_origen, tipo, monto, comercio_o_contacto, texto_original, fecha_detectada, dedupe_key
+             FROM notificaciones_pendientes
+             WHERE usuario_id = ?
+             ORDER BY fecha_detectada DESC, rowid DESC
+             LIMIT ?`
+          : `SELECT id, app_origen, tipo, monto, comercio_o_contacto, texto_original, fecha_detectada, dedupe_key
+             FROM notificaciones_pendientes
+             ORDER BY fecha_detectada DESC, rowid DESC
+             LIMIT ?`,
+        hasUserScope ? [safeUsuarioId, safeLimit] : [safeLimit],
       );
       items = rows.map(mapPendingRow);
     });
     return items;
   }
 
-  async getById(notificationId: string): Promise<PendingNotificationItem | null> {
+  async getById(
+    notificationId: string,
+    usuarioId: string = DEFAULT_USER_ID,
+  ): Promise<PendingNotificationItem | null> {
     const safeId = assertRequiredString(notificationId, 'notificationId');
+    const safeUsuarioId = assertSafeUserId(usuarioId, 'usuario_id');
     let item: PendingNotificationItem | null = null;
     await this.db.withTransactionAsync(async () => {
+      const hasUserScope = await this.hasNotifUserScopeLocked();
+      if (!hasUserScope && safeUsuarioId !== DEFAULT_USER_ID) {
+        item = null;
+        return;
+      }
       const row = await this.db.getFirstAsync<PendingNotificationRow>(
-        `SELECT id, app_origen, tipo, monto, comercio_o_contacto, texto_original, fecha_detectada, dedupe_key
-         FROM notificaciones_pendientes
-         WHERE id = ?`,
-        [safeId],
+        hasUserScope
+          ? `SELECT id, app_origen, tipo, monto, comercio_o_contacto, texto_original, fecha_detectada, dedupe_key
+             FROM notificaciones_pendientes
+             WHERE id = ? AND usuario_id = ?`
+          : `SELECT id, app_origen, tipo, monto, comercio_o_contacto, texto_original, fecha_detectada, dedupe_key
+             FROM notificaciones_pendientes
+             WHERE id = ?`,
+        hasUserScope ? [safeId, safeUsuarioId] : [safeId],
       );
       item = row ? mapPendingRow(row) : null;
     });
@@ -323,8 +422,8 @@ export class PendingNotificationQueueService implements IPendingNotificationQueu
   }
 
   /**
-   * Confirmación en 1 toque: mueve atómicamente una notificación pendiente a `transacciones`
-   * (aplicando la regla de ahorro automática si es `ingreso`) y la elimina de la cola.
+   * Confirmación en 1 toque: mueve atómicamente una notificación pendiente del usuario activo
+   * a `transacciones` (validando categoría propia/default y regla de ahorro) y la retira de su cola.
    */
   async confirmNotification(
     input: ConfirmPendingNotificationInput,
@@ -337,36 +436,33 @@ export class PendingNotificationQueueService implements IPendingNotificationQueu
     const usuarioId =
       input.usuario_id === undefined
         ? DEFAULT_USER_ID
-        : assertRequiredString(input.usuario_id, 'usuario_id');
+        : assertSafeUserId(input.usuario_id, 'usuario_id');
     const customUbicacion = sanitizeOptionalText(input.ubicacion, 120);
     const customDescripcion = sanitizeOptionalText(input.descripcion, 240);
 
     let output!: ConfirmNotificationResult;
 
     await this.db.withTransactionAsync(async () => {
+      const hasUserScope = await this.hasNotifUserScopeLocked();
+      if (!hasUserScope && usuarioId !== DEFAULT_USER_ID) {
+        throw new Error('Se requiere esquema V3 para confirmar notificaciones de cuentas adicionales.');
+      }
       const pending = await this.db.getFirstAsync<PendingNotificationRow>(
-        `SELECT id, app_origen, tipo, monto, comercio_o_contacto, texto_original, fecha_detectada, dedupe_key
-         FROM notificaciones_pendientes
-         WHERE id = ?`,
-        [notificationId],
+        hasUserScope
+          ? `SELECT id, app_origen, tipo, monto, comercio_o_contacto, texto_original, fecha_detectada, dedupe_key
+             FROM notificaciones_pendientes
+             WHERE id = ? AND usuario_id = ?`
+          : `SELECT id, app_origen, tipo, monto, comercio_o_contacto, texto_original, fecha_detectada, dedupe_key
+             FROM notificaciones_pendientes
+             WHERE id = ?`,
+        hasUserScope ? [notificationId, usuarioId] : [notificationId],
       );
       if (!pending) {
-        throw new Error('La notificación pendiente no existe o ya fue procesada.');
+        throw new Error('La notificación pendiente no existe para esta cuenta o ya fue procesada.');
       }
 
       const user = await this.readUserSavingsConfigLocked(usuarioId);
-      const cat = await this.db.getFirstAsync<{ id: string; tipo: TransactionType }>(
-        'SELECT id, tipo FROM categorias WHERE id = ?',
-        [categoriaId],
-      );
-      if (!cat) {
-        throw new Error('La categoría indicada no existe.');
-      }
-      if (cat.tipo !== pending.tipo) {
-        throw new Error(
-          `La categoría seleccionada (${cat.tipo}) no coincide con el tipo de notificación (${pending.tipo}).`,
-        );
-      }
+      await assertVisibleCategoryForUser(this.db, categoriaId, pending.tipo, usuarioId);
 
       let ahorroAsignado: number | undefined;
       if (pending.tipo === 'ingreso') {
@@ -411,8 +507,10 @@ export class PendingNotificationQueueService implements IPendingNotificationQueu
       );
 
       const delRes = await this.db.runAsync(
-        'DELETE FROM notificaciones_pendientes WHERE id = ?',
-        [notificationId],
+        hasUserScope
+          ? 'DELETE FROM notificaciones_pendientes WHERE id = ? AND usuario_id = ?'
+          : 'DELETE FROM notificaciones_pendientes WHERE id = ?',
+        hasUserScope ? [notificationId, usuarioId] : [notificationId],
       );
       if (delRes.changes !== 1) {
         throw new Error('No se pudo retirar la notificación confirmada de la cola.');
@@ -438,23 +536,45 @@ export class PendingNotificationQueueService implements IPendingNotificationQueu
     return output;
   }
 
-  async dismissNotification(notificationId: string): Promise<boolean> {
+  async dismissNotification(
+    notificationId: string,
+    usuarioId: string = DEFAULT_USER_ID,
+  ): Promise<boolean> {
     const safeId = assertRequiredString(notificationId, 'notificationId');
+    const safeUsuarioId = assertSafeUserId(usuarioId, 'usuario_id');
     let deleted = false;
     await this.db.withTransactionAsync(async () => {
+      const hasUserScope = await this.hasNotifUserScopeLocked();
+      if (!hasUserScope && safeUsuarioId !== DEFAULT_USER_ID) {
+        deleted = false;
+        return;
+      }
       const res = await this.db.runAsync(
-        'DELETE FROM notificaciones_pendientes WHERE id = ?',
-        [safeId],
+        hasUserScope
+          ? 'DELETE FROM notificaciones_pendientes WHERE id = ? AND usuario_id = ?'
+          : 'DELETE FROM notificaciones_pendientes WHERE id = ?',
+        hasUserScope ? [safeId, safeUsuarioId] : [safeId],
       );
       deleted = res.changes > 0;
     });
     return deleted;
   }
 
-  async clearAll(): Promise<number> {
+  async clearAll(usuarioId: string = DEFAULT_USER_ID): Promise<number> {
+    const safeUsuarioId = assertSafeUserId(usuarioId, 'usuario_id');
     let changes = 0;
     await this.db.withTransactionAsync(async () => {
-      const res = await this.db.runAsync('DELETE FROM notificaciones_pendientes');
+      const hasUserScope = await this.hasNotifUserScopeLocked();
+      if (!hasUserScope && safeUsuarioId !== DEFAULT_USER_ID) {
+        changes = 0;
+        return;
+      }
+      const res = await this.db.runAsync(
+        hasUserScope
+          ? 'DELETE FROM notificaciones_pendientes WHERE usuario_id = ?'
+          : 'DELETE FROM notificaciones_pendientes',
+        hasUserScope ? [safeUsuarioId] : [],
+      );
       changes = res.changes;
     });
     return changes;

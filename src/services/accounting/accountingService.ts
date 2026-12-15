@@ -1,5 +1,10 @@
 import * as ExpoCrypto from 'expo-crypto';
-import { DEFAULT_USER_ID, type IQashDatabase, type SQLiteBindValue } from '../../database';
+import {
+  assertVisibleCategoryForUser,
+  DEFAULT_USER_ID,
+  type IQashDatabase,
+  type SQLiteBindValue,
+} from '../../database';
 import type {
   AccountingSummary,
   Category,
@@ -924,16 +929,7 @@ export class AccountingService implements IQashAccountingService {
 
     await this.db.withTransactionAsync(async () => {
       const user = await this.assertUserExists(safeUsuarioId);
-      const cat = await this.db.getFirstAsync<{ id: string; tipo: TransactionType }>(
-        'SELECT id, tipo FROM categorias WHERE id = ?',
-        [categoriaId],
-      );
-      if (!cat) {
-        throw new Error('La categoría indicada no existe.');
-      }
-      if (cat.tipo !== 'ingreso') {
-        throw new Error('La categoría debe ser de tipo ingreso.');
-      }
+      await assertVisibleCategoryForUser(this.db, categoriaId, 'ingreso', safeUsuarioId);
 
       const split = calculateIncomeSavingsSplit(monto, rule, {
         porcentaje_ahorro_default: user.porcentaje_ahorro_default,

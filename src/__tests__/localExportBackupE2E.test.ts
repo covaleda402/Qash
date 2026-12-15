@@ -171,8 +171,9 @@ describe('Exportación y Respaldo Local JSON / CSV E2E (Tarea A6)', () => {
          VALUES ('goal-other', 'user-other', 'Meta Ajena', 100000, 10000)`,
       );
       await db.runAsync(
-        `INSERT INTO notificaciones_pendientes (id, app_origen, tipo, monto, comercio_o_contacto, texto_original, fecha_detectada, dedupe_key)
-         VALUES ('notif-1', 'nequi', 'gasto', 15000, 'D1', 'Pagaste $15.000 en D1', '2026-12-03T12:00:00.000Z', 'dedupe-notif-1')`,
+        `INSERT INTO notificaciones_pendientes (id, usuario_id, app_origen, tipo, monto, comercio_o_contacto, texto_original, fecha_detectada, dedupe_key)
+         VALUES ('notif-1', ?, 'nequi', 'gasto', 15000, 'D1', 'Pagaste $15.000 en D1', '2026-12-03T12:00:00.000Z', 'dedupe-notif-1')`,
+        [DEFAULT_USER_ID],
       );
 
       // 1) JSON export válido y sin secretos ni fuga de otro usuario

@@ -1,4 +1,9 @@
-import { DEFAULT_USER_ID, SCHEMA_VERSION, type IQashDatabase } from '../../database';
+import {
+  DEFAULT_USER_ID,
+  queryVisibleCategoriesForUser,
+  SCHEMA_VERSION,
+  type IQashDatabase,
+} from '../../database';
 import type {
   AccountingSummary,
   BankNotificationSource,
@@ -810,6 +815,22 @@ export function parseAndValidateJsonBackup(rawJson: string): QashLocalJsonBackup
     }
 
     const cleanProfile = sanitizeProfileForExport(parsed.profile);
+    const ownerId = cleanProfile.id;
+    const loanIds = new Set<string>();
+    for (const loan of parsed.loans) {
+      if (loan.usuario_id !== ownerId) {
+        return null;
+      }
+      loanIds.add(loan.id);
+    }
+    if (
+      !parsed.transactions.every((t) => t.usuario_id === ownerId) ||
+      !parsed.savingsGoals.every((g) => g.usuario_id === ownerId) ||
+      !parsed.loanPayments.every((p) => loanIds.has(p.prestamo_id))
+    ) {
+      return null;
+    }
+
     return {
       metadata: {
         app: 'Qash',
@@ -888,9 +909,7 @@ export class LocalExportService implements ILocalExportService {
         throw new Error('El usuario indicado no existe para exportar respaldo.');
       }
 
-      const categories = await this.db.getAllAsync<CategoryRow>(
-        'SELECT id, nombre, tipo, icono, color FROM categorias ORDER BY tipo ASC, nombre ASC',
-      );
+      const categories = await queryVisibleCategoriesForUser(this.db, usuarioId);
 
       const txRows = await this.db.getAllAsync<TransactionRow>(
         `SELECT id, usuario_id, categoria_id, monto, tipo, descripcion,

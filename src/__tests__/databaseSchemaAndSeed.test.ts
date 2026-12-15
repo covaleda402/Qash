@@ -110,11 +110,13 @@ describe('Esquema SQLite y Contratos (A1)', () => {
       "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
     );
     const tableNames = tables.map((t) => t.name);
+    expect(SCHEMA_VERSION).toBe(3);
     expect(tableNames).toEqual(
       expect.arrayContaining([
         'schema_migrations',
         'usuarios',
         'categorias',
+        'categorias_ocultas_usuario',
         'transacciones',
         'prestamos',
         'abonos',
@@ -246,10 +248,57 @@ describe('Esquema SQLite y Contratos (A1)', () => {
       `INSERT INTO metas_ahorro (id, usuario_id, titulo, monto_objetivo, monto_actual)
        VALUES ('goal-v1-res', 'user-v1-b', 'Meta Reserva', 200000, 100000)`,
     );
+    await db.runAsync(
+      `INSERT INTO notificaciones_pendientes (
+        id, app_origen, tipo, monto, comercio_o_contacto, texto_original, fecha_detectada, dedupe_key
+      ) VALUES (
+        'notif-v1-1', 'nequi', 'gasto', 25000, 'Café Legacy', 'Pagaste $25.000 en Café Legacy',
+        '2026-12-01T12:00:00.000Z', 'legacy-dedupe-001'
+      )`,
+    );
 
     const upgraded = await initializeDatabase(db);
     expect(upgraded).toEqual({ version: SCHEMA_VERSION, migrated: true });
     expect(await getCurrentSchemaVersion(db)).toBe(SCHEMA_VERSION);
+
+    const migratedNotif = await db.getFirstAsync<{
+      id: string;
+      usuario_id: string;
+      monto: number;
+      dedupe_key: string;
+    }>(
+      'SELECT id, usuario_id, monto, dedupe_key FROM notificaciones_pendientes WHERE id = ?',
+      ['notif-v1-1'],
+    );
+    expect(migratedNotif).toEqual({
+      id: 'notif-v1-1',
+      usuario_id: DEFAULT_USER_ID,
+      monto: 25000,
+      dedupe_key: 'legacy-dedupe-001',
+    });
+
+    // En V3 el mismo dedupe_key se permite en otra cuenta distinta, pero falla dentro de la misma
+    await expect(
+      db.runAsync(
+        `INSERT INTO notificaciones_pendientes (
+          id, usuario_id, app_origen, tipo, monto, comercio_o_contacto, texto_original, fecha_detectada, dedupe_key
+        ) VALUES (
+          'notif-v3-user-b', 'user-v1-b', 'nequi', 'gasto', 25000, 'Café Legacy', 'Pagaste $25.000',
+          '2026-12-01T12:01:00.000Z', 'legacy-dedupe-001'
+        )`,
+      ),
+    ).resolves.toBeDefined();
+    await expect(
+      db.runAsync(
+        `INSERT INTO notificaciones_pendientes (
+          id, usuario_id, app_origen, tipo, monto, comercio_o_contacto, texto_original, fecha_detectada, dedupe_key
+        ) VALUES (
+          'notif-v3-dup-a', ?, 'nequi', 'gasto', 25000, 'Café Legacy', 'Pagaste $25.000',
+          '2026-12-01T12:02:00.000Z', 'legacy-dedupe-001'
+        )`,
+        [DEFAULT_USER_ID],
+      ),
+    ).rejects.toThrow();
 
     const userRow = await db.getFirstAsync<{
       modo_ahorro_default: string;
@@ -274,6 +323,46 @@ describe('Esquema SQLite y Contratos (A1)', () => {
     expect(goalA).toEqual({ monto_actual: 100000, monto_desde_disponible: 100000 });
     expect(goalB).toEqual({ monto_actual: 200000, monto_desde_disponible: 50000 });
     expect(goalRes).toEqual({ monto_actual: 100000, monto_desde_disponible: 0 });
+  });
+
+  test('migración V1→V3 revierte atómicamente sin perder notificaciones si usuarios está vacío y asigna primer usuario si falta user-1', async () => {
+    await db.execAsync('PRAGMA foreign_keys = ON;');
+    for (const stmt of MIGRATION_V1_STATEMENTS) {
+      await db.execAsync(stmt);
+    }
+    await db.runAsync('INSERT INTO schema_migrations (version, applied_at) VALUES (1, ?)', [
+      '2026-12-01T00:00:00.000Z',
+    ]);
+    await db.runAsync(
+      `INSERT INTO notificaciones_pendientes (
+        id, app_origen, tipo, monto, comercio_o_contacto, texto_original, fecha_detectada, dedupe_key
+      ) VALUES (
+        'notif-orphan-1', 'nequi', 'gasto', 18000, 'Tienda', 'Pagaste $18.000',
+        '2026-12-01T12:00:00.000Z', 'orphan-key-001'
+      )`,
+    );
+
+    // Con 0 usuarios en tabla usuarios y filas pendientes, NOT NULL revierte sin borrar notificaciones_pendientes
+    await expect(initializeDatabase(db)).rejects.toThrow();
+    expect(await getCurrentSchemaVersion(db)).toBe(1);
+    const preserved = await db.getFirstAsync<{ id: string }>(
+      'SELECT id FROM notificaciones_pendientes WHERE id = ?',
+      ['notif-orphan-1'],
+    );
+    expect(preserved?.id).toBe('notif-orphan-1');
+
+    // Al existir otra cuenta distinta de 'user-1', V3 migra sin perder filas y la asigna al primer usuario real
+    await db.runAsync(
+      `INSERT INTO usuarios (id, nombre, email, created_at, updated_at)
+       VALUES ('usr-alpha', 'Alpha', 'alpha@qash.app', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')`,
+    );
+    const ok = await initializeDatabase(db);
+    expect(ok).toEqual({ version: SCHEMA_VERSION, migrated: true });
+    const migrated = await db.getFirstAsync<{ usuario_id: string }>(
+      'SELECT usuario_id FROM notificaciones_pendientes WHERE id = ?',
+      ['notif-orphan-1'],
+    );
+    expect(migrated?.usuario_id).toBe('usr-alpha');
   });
 
   test('rechaza nombres de base de datos inseguros con path traversal o caracteres inválidos', () => {

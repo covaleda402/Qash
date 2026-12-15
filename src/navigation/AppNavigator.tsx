@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, AppState, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useQash } from '../context/QashProvider';
 import { AccountSwitcherView } from '../modules/auth/AccountSwitcherView';
@@ -43,37 +43,41 @@ export const AppNavigator: React.FC = () => {
   const {
     profile,
     activeAccountId,
+    sessionUnlockedAccountId,
+    markSessionLocked,
+    markSessionUnlocked,
     signOutAccount,
     hydrated,
     storageError,
     clearStorageError,
   } = useQash();
   const { colors, isDark } = useAppTheme();
-  const styles = useMemo(() => createStyles(colors), [colors]);
+  const { width } = useWindowDimensions();
+  const isWideWeb = Platform.OS === 'web' && width >= 900;
+  const styles = useMemo(() => createStyles(colors, isWideWeb), [colors, isWideWeb]);
 
   const [activeTab, setActiveTab] = useState<RootTab>('dashboard');
   const [quickModalOpen, setQuickModalOpen] = useState(false);
   const [quickInitialType, setQuickInitialType] = useState<TransactionType>('gasto');
-  // Fail-closed: desbloqueado ligado explícitamente al ID de la cuenta autenticada
-  const [unlockedAccountId, setUnlockedAccountId] = useState<string | null>(null);
+  // Fail-closed: desbloqueado ligado explícitamente al ID de la cuenta autenticada en contexto
   const biometricPromptActiveRef = useRef(false);
-  const isUnlockedForCurrent = Boolean(activeAccountId && unlockedAccountId === profile.id);
+  const isUnlockedForCurrent = Boolean(activeAccountId && sessionUnlockedAccountId === profile.id);
 
   useEffect(() => {
     setActiveTab('dashboard');
   }, [activeAccountId]);
 
   useEffect(() => {
-    if (unlockedAccountId !== null && unlockedAccountId !== activeAccountId) {
-      setUnlockedAccountId(null);
+    if (sessionUnlockedAccountId !== null && sessionUnlockedAccountId !== activeAccountId) {
+      markSessionLocked();
     }
-  }, [activeAccountId, unlockedAccountId]);
+  }, [activeAccountId, markSessionLocked, sessionUnlockedAccountId]);
 
   useEffect(() => {
-    if (!profile.pin_habilitado) {
-      setUnlockedAccountId(null);
+    if (!profile.pin_habilitado && sessionUnlockedAccountId !== null) {
+      markSessionLocked();
     }
-  }, [profile.pin_habilitado]);
+  }, [markSessionLocked, profile.pin_habilitado, sessionUnlockedAccountId]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
@@ -82,13 +86,13 @@ export const AppNavigator: React.FC = () => {
         profile.pin_habilitado &&
         !biometricPromptActiveRef.current
       ) {
-        setUnlockedAccountId(null);
+        markSessionLocked();
       }
     });
     return () => {
       subscription.remove();
     };
-  }, [profile.pin_habilitado]);
+  }, [markSessionLocked, profile.pin_habilitado]);
 
   const openQuickAdd = (initialType: TransactionType) => {
     setQuickInitialType(initialType);
@@ -111,7 +115,7 @@ export const AppNavigator: React.FC = () => {
     return (
       <SafeAreaView style={styles.outerSafeArea}>
         <StatusBar style={isDark ? 'light' : 'dark'} />
-        <View style={styles.webShell}>
+        <View style={styles.authShell}>
           <AccountSwitcherView />
         </View>
       </SafeAreaView>
@@ -127,9 +131,9 @@ export const AppNavigator: React.FC = () => {
           userId={profile.id}
           userName={profile.nombre}
           biometriaEnabled={profile.biometria_habilitada}
-          onUnlock={() => setUnlockedAccountId(profile.id)}
+          onUnlock={() => markSessionUnlocked(profile.id)}
           onSwitchAccount={() => {
-            setUnlockedAccountId(null);
+            markSessionLocked();
             void signOutAccount();
           }}
           onBiometricPromptStateChange={(active) => {
@@ -186,8 +190,8 @@ export const AppNavigator: React.FC = () => {
           {activeTab === 'savings' && <SavingsScreen />}
           {activeTab === 'profile' && (
             <ProfileScreen
-              onLockNow={() => setUnlockedAccountId(null)}
-              onPinConfigured={() => setUnlockedAccountId(profile.id)}
+              onLockNow={() => markSessionLocked()}
+              onPinConfigured={() => markSessionUnlocked(profile.id)}
             />
           )}
         </View>
@@ -219,11 +223,16 @@ export const AppNavigator: React.FC = () => {
   );
 };
 
-const createStyles = (colors: ThemeColors) =>
+const createStyles = (colors: ThemeColors, isWideWeb: boolean) =>
   StyleSheet.create({
     outerSafeArea: {
       flex: 1,
       backgroundColor: Platform.OS === 'web' ? colors.backgroundSubtle : colors.background,
+    },
+    authShell: {
+      flex: 1,
+      width: '100%',
+      backgroundColor: colors.background,
     },
     gateLoadingBox: {
       flex: 1,
@@ -239,7 +248,7 @@ const createStyles = (colors: ThemeColors) =>
     webShell: {
       flex: 1,
       width: '100%',
-      maxWidth: Platform.OS === 'web' ? 860 : undefined,
+      maxWidth: Platform.OS === 'web' ? (isWideWeb ? 1020 : 860) : undefined,
       alignSelf: 'center',
       backgroundColor: colors.background,
       borderLeftWidth: Platform.OS === 'web' ? 1 : 0,

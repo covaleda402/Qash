@@ -152,6 +152,82 @@ export function isValidEmail(raw: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmed);
 }
 
+const TRUSTED_IDENTITY_EMAIL_DOMAINS = new Set([
+  'gmail.com',
+  'googlemail.com',
+  'outlook.com',
+  'outlook.es',
+  'hotmail.com',
+  'hotmail.es',
+  'live.com',
+  'msn.com',
+  'icloud.com',
+  'me.com',
+  'mac.com',
+  'yahoo.com',
+  'yahoo.es',
+  'ymail.com',
+  'proton.me',
+  'protonmail.com',
+  'pm.me',
+  'zoho.com',
+  'sena.edu.co',
+  'soy.sena.edu.co',
+  'misena.edu.co',
+]);
+
+const BLOCKED_TEMP_EMAIL_DOMAINS = new Set([
+  'test.com',
+  'example.com',
+  'ejemplo.com',
+  'correo.com',
+  'fake.com',
+  'mailinator.com',
+  'yopmail.com',
+  'tempmail.com',
+  '10minutemail.com',
+  'guerrillamail.com',
+  'trashmail.com',
+]);
+
+export function validateTrustedIdentityEmail(raw: string): {
+  valid: boolean;
+  normalized?: string;
+  error?: string;
+} {
+  const clean = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (!isValidEmail(clean)) {
+    return {
+      valid: false,
+      error: 'Ingresa un correo válido (ej. tunombre@gmail.com o @outlook.com).',
+    };
+  }
+  const atIdx = clean.indexOf('@');
+  const local = clean.slice(0, atIdx);
+  const domain = clean.slice(atIdx + 1);
+  if (local.length < 3) {
+    return {
+      valid: false,
+      error: 'El usuario del correo es demasiado corto (mínimo 3 caracteres antes de @).',
+    };
+  }
+  if (BLOCKED_TEMP_EMAIL_DOMAINS.has(domain)) {
+    return {
+      valid: false,
+      error: 'No se permiten correos de prueba o temporales. Usa un correo real (@gmail.com, @outlook.com, etc.).',
+    };
+  }
+  const isTrustedInstitutional = /^[a-z0-9-]+\.edu\.[a-z]{2,3}$/.test(domain);
+  if (!TRUSTED_IDENTITY_EMAIL_DOMAINS.has(domain) && !isTrustedInstitutional) {
+    return {
+      valid: false,
+      error:
+        'Usa un correo de identidad verificable (@gmail.com, @outlook.com, @hotmail.com, @icloud.com, @yahoo.com, @proton.me o correo institucional .edu).',
+    };
+  }
+  return { valid: true, normalized: clean };
+}
+
 export function formatShortDate(isoDate: string): string {
   const date = new Date(isoDate);
   if (Number.isNaN(date.getTime())) {

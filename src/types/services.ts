@@ -1,6 +1,8 @@
 import type {
+  AccessMethod,
   AccountingSummary,
   Category,
+  ExportPeriod,
   Loan,
   LoanDirection,
   LoanInterestMode,
@@ -67,8 +69,15 @@ export interface CreateLocalAccountInput {
   email: string;
   moneda?: CurrencyCode;
   tema?: ThemeMode;
+  authMethod?: AccessMethod;
+  secret?: string;
   pin?: string;
   seedDemo?: boolean;
+  deferSignIn?: boolean;
+}
+
+export interface CreateAccountResult extends LocalAccountSummary {
+  recoveryKey?: string;
 }
 
 export interface TransactionFilters {
@@ -146,8 +155,25 @@ export interface IQashStoreActions {
   ) => PendingNotificationItem;
   exportAsJson: () => string;
   exportAsCsv: () => string;
+  exportAsPdf: (period?: ExportPeriod) => {
+    bytes: Uint8Array;
+    filename: string;
+    summaryText: string;
+    totalRecords: number;
+  };
   resetDemoData: () => void;
-  createAccount: (input: CreateLocalAccountInput) => Promise<LocalAccountSummary>;
+  createAccount: (input: CreateLocalAccountInput) => Promise<CreateAccountResult>;
+  loginWithCredentials: (email: string, secret: string) => Promise<ActionResult>;
+  recoverAccessWithEmail: (params: {
+    email: string;
+    recoveryKey: string;
+    newSecret: string;
+    authMethod: AccessMethod;
+  }) => Promise<ActionResult>;
+  regenerateRecoveryKey: (
+    currentSecret?: string,
+  ) => Promise<ActionResult & { recoveryKey?: string }>;
+  changeAccountEmail: (newEmail: string, currentSecret?: string) => Promise<ActionResult>;
   switchAccount: (accountId: string) => Promise<ActionResult>;
   signOutAccount: () => Promise<void>;
   deleteAccount: (accountId: string, currentPin?: string) => Promise<ActionResult>;
@@ -156,6 +182,9 @@ export interface IQashStoreActions {
 export interface IQashContextValue extends QashSnapshot, IQashStoreActions {
   accounts: LocalAccountSummary[];
   activeAccountId: string | null;
+  sessionUnlockedAccountId: string | null;
+  markSessionLocked: () => void;
+  markSessionUnlocked: (accountId: string) => void;
   hydrated: boolean;
   storageError: string | null;
   clearStorageError: () => void;

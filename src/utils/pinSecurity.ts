@@ -5,6 +5,7 @@ import { Platform } from 'react-native';
 
 const PIN_HASH_KEY = 'qash_pin_hash_v1';
 const PIN_LOCKOUT_KEY = 'qash_pin_lockout_v1';
+const RECOVERY_HASH_KEY = 'qash_recovery_hash_v1';
 const PRIMARY_LEGACY_IDS = new Set(['default', 'user-1', 'user-local-1']);
 
 function sanitizeAccountScope(userId?: string): string {
@@ -338,7 +339,111 @@ export function validateNewPin(rawPin: string): {
   return { valid: true, clean };
 }
 
-export function validateAccessSecret(rawSecret: string): {
+export function validateStrongPassword(rawPassword: string): {
+  valid: boolean;
+  clean?: string;
+  error?: string;
+} {
+  if (typeof rawPassword !== 'string') {
+    return { valid: false, error: 'Ingresa una contraseña segura.' };
+  }
+  const clean = rawPassword.trim();
+  if (clean.length < 8 || clean.length > 64) {
+    return {
+      valid: false,
+      error: 'La contraseña debe tener entre 8 y 64 caracteres.',
+    };
+  }
+  if (!/[a-zA-Z]/.test(clean) || !/\d/.test(clean) || !/[^a-zA-Z0-9\s]/.test(clean)) {
+    return {
+      valid: false,
+      error: 'Mezcla letras, números y al menos un símbolo único (ej. ! @ # $ % *).',
+    };
+  }
+  if (isWeakPassword(clean)) {
+    return {
+      valid: false,
+      error: 'Evita contraseñas obvias o caracteres repetidos.',
+    };
+  }
+  return { valid: true, clean };
+}
+
+export interface PasswordStrengthReport {
+  score: 0 | 1 | 2 | 3 | 4;
+  label: 'Muy débil' | 'Débil' | 'Media' | 'Fuerte' | 'Muy fuerte';
+  percent: number;
+  checks: {
+    minLength: boolean;
+    hasLetters: boolean;
+    hasMixedCase: boolean;
+    hasNumbers: boolean;
+    hasUniqueSymbol: boolean;
+  };
+}
+
+export function evaluatePasswordStrength(rawPassword: string): PasswordStrengthReport {
+  const clean = typeof rawPassword === 'string' ? rawPassword.trim() : '';
+  const minLength = clean.length >= 8;
+  const hasLetters = /[a-zA-Z]/.test(clean);
+  const hasMixedCase = /[a-z]/.test(clean) && /[A-Z]/.test(clean);
+  const hasNumbers = /\d/.test(clean);
+  const uniqueSymbols = new Set(clean.match(/[^a-zA-Z0-9\s]/g) ?? []);
+  const hasUniqueSymbol = uniqueSymbols.size >= 1;
+
+  if (!clean) {
+    return {
+      score: 0,
+      label: 'Muy débil',
+      percent: 8,
+      checks: { minLength, hasLetters, hasMixedCase, hasNumbers, hasUniqueSymbol },
+    };
+  }
+
+  let points = 0;
+  if (minLength) points += 1;
+  if (clean.length >= 12) points += 1;
+  if (hasLetters && hasMixedCase) points += 1;
+  if (hasNumbers) points += 1;
+  if (hasUniqueSymbol) points += 1;
+  if (uniqueSymbols.size >= 2) points += 1;
+
+  if (!minLength || !hasLetters || isWeakPassword(clean)) {
+    return {
+      score: 1,
+      label: 'Débil',
+      percent: 25,
+      checks: { minLength, hasLetters, hasMixedCase, hasNumbers, hasUniqueSymbol },
+    };
+  }
+  if (!hasNumbers || !hasUniqueSymbol || points <= 3) {
+    return {
+      score: 2,
+      label: 'Media',
+      percent: 55,
+      checks: { minLength, hasLetters, hasMixedCase, hasNumbers, hasUniqueSymbol },
+    };
+  }
+  if (points <= 4) {
+    return {
+      score: 3,
+      label: 'Fuerte',
+      percent: 80,
+      checks: { minLength, hasLetters, hasMixedCase, hasNumbers, hasUniqueSymbol },
+    };
+  }
+  return {
+    score: 4,
+    label: 'Muy fuerte',
+    percent: 100,
+    checks: { minLength, hasLetters, hasMixedCase, hasNumbers, hasUniqueSymbol },
+  };
+}
+
+export function validateAccessSecret(
+  rawSecret: string,
+  expectedKind?: 'pin' | 'password',
+): {
   valid: boolean;
   clean?: string;
   kind?: 'pin' | 'password';
@@ -351,25 +456,16 @@ export function validateAccessSecret(rawSecret: string): {
   if (!clean) {
     return { valid: false, error: 'El PIN o contraseña no puede estar vacío.' };
   }
-  if (/^\d+$/.test(clean)) {
+  if (expectedKind === 'pin' || (!expectedKind && /^\d+$/.test(clean))) {
     const pinCheck = validateNewPin(clean);
     return pinCheck.valid
       ? { valid: true, clean: pinCheck.clean, kind: 'pin' }
       : { valid: false, error: pinCheck.error };
   }
-  if (clean.length < 8 || clean.length > 64) {
-    return {
-      valid: false,
-      error: 'La contraseña debe tener entre 8 y 64 caracteres (o usa PIN numérico de 4 a 6 dígitos).',
-    };
-  }
-  if (!/[a-zA-Z]/.test(clean) || !/\d/.test(clean) || isWeakPassword(clean)) {
-    return {
-      valid: false,
-      error: 'Usa al menos 8 caracteres combinando letras y números (evita claves obvias).',
-    };
-  }
-  return { valid: true, clean, kind: 'password' };
+  const passCheck = validateStrongPassword(clean);
+  return passCheck.valid
+    ? { valid: true, clean: passCheck.clean, kind: 'password' }
+    : { valid: false, error: passCheck.error };
 }
 
 function constantTimeEqual(a: string, b: string): boolean {
@@ -475,6 +571,42 @@ export async function clearStoredPinHash(userId?: string): Promise<void> {
   if (isLegacyCapableAccount(userId)) {
     await deleteSecureItem(PIN_HASH_KEY);
   }
+}
+
+function getRecoveryHashStorageKey(userId?: string): string {
+  return `${RECOVERY_HASH_KEY}__${sanitizeAccountScope(userId)}`;
+}
+
+export async function generateRecoveryKeyCode(): Promise<string> {
+  const bytes = await Crypto.getRandomBytesAsync(8);
+  const alphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+  let body = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    body += alphabet[bytes[i] % alphabet.length];
+  }
+  return `QASH-${body.slice(0, 4)}-${body.slice(4, 8)}`;
+}
+
+export async function saveRecoveryKeyHash(rawKey: string, userId?: string): Promise<string> {
+  const normalized = rawKey.trim().toUpperCase();
+  const hash = await hashPinWithSalt(normalized);
+  await setSecureItem(getRecoveryHashStorageKey(userId), hash);
+  return hash;
+}
+
+export async function hasStoredRecoveryKey(userId?: string): Promise<boolean> {
+  const hash = await getSecureItem(getRecoveryHashStorageKey(userId));
+  return Boolean(hash && hash.startsWith('pbkdf2_sha256$'));
+}
+
+export async function verifyStoredRecoveryKey(rawKey: string, userId?: string): Promise<boolean> {
+  const stored = await getSecureItem(getRecoveryHashStorageKey(userId));
+  if (!stored) return false;
+  return verifyPinAgainstHash(rawKey.trim().toUpperCase(), stored);
+}
+
+export async function clearStoredRecoveryKey(userId?: string): Promise<void> {
+  await deleteSecureItem(getRecoveryHashStorageKey(userId));
 }
 
 export async function loadPinLockoutState(userId?: string): Promise<PinLockoutState> {

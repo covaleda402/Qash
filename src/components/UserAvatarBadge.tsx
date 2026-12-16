@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import React from 'react';
 import { Image, StyleSheet, Text, View } from 'react-native';
 import { useAppTheme } from '../styles/useAppTheme';
-import { isValidAvatarIcon } from '../utils/avatarHelper';
+import { isValidAvatarDataUri, isValidAvatarIcon } from '../utils/avatarHelper';
 
 interface UserAvatarBadgeProps {
   name: string;
@@ -20,10 +20,10 @@ export const UserAvatarBadge: React.FC<UserAvatarBadgeProps> = ({
   const { colors } = useAppTheme();
   const radius = size / 2;
 
-  if (imageUri && imageUri.trim()) {
+  if (imageUri && isValidAvatarDataUri(imageUri)) {
     return (
       <Image
-        source={{ uri: imageUri }}
+        source={{ uri: imageUri.trim() }}
         style={{
           width: size,
           height: size,

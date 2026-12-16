@@ -9,7 +9,13 @@ import type {
   Transaction,
 } from '../types/models';
 import { computeAccountingSummary } from '../modules/shared/qashAccounting';
-import { formatCurrency, formatShortDate } from './formatters';
+import { formatCurrency, formatLocalYmd, formatShortDate } from './formatters';
+
+function safeTimestampMs(iso: string | undefined): number {
+  if (!iso) return 0;
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
 
 export interface ExportPeriodBounds {
   period: ExportPeriod;
@@ -78,11 +84,11 @@ export function filterSnapshotForExport(
   const bounds = getExportPeriodBounds(period, referenceDate);
   const transactions = [...snapshot.transactions]
     .filter((tx) => isIsoWithinBounds(tx.fecha_registro, bounds.startMs, bounds.endMs))
-    .sort((a, b) => Date.parse(b.fecha_registro) - Date.parse(a.fecha_registro));
+    .sort((a, b) => safeTimestampMs(b.fecha_registro) - safeTimestampMs(a.fecha_registro));
 
   const loans = [...snapshot.loans]
     .filter((loan) => isIsoWithinBounds(loan.fecha_creacion, bounds.startMs, bounds.endMs))
-    .sort((a, b) => Date.parse(b.fecha_creacion) - Date.parse(a.fecha_creacion));
+    .sort((a, b) => safeTimestampMs(b.fecha_creacion) - safeTimestampMs(a.fecha_creacion));
 
   const loanPayments = [...snapshot.loanPayments].filter((pay) =>
     isIsoWithinBounds(pay.fecha_abono, bounds.startMs, bounds.endMs),
@@ -364,12 +370,16 @@ export function generateQashPdfReport(
     leftRgb: [number, number, number] = [0.15, 0.2, 0.28],
     rightRgb: [number, number, number] = [0.06, 0.09, 0.16],
   ) => {
-    const wrapped = wrapText(leftText, 64);
+    const safeRight = rightText.trim().slice(0, 38);
+    const rightWidthApprox = safeRight ? Math.min(220, Math.max(95, safeRight.length * 5.2 + 8)) : 0;
+    const rightX = Math.max(MARGIN_X + 200, PAGE_WIDTH - MARGIN_X - rightWidthApprox);
+    const maxLeftChars = safeRight && rightWidthApprox > 150 ? 48 : 64;
+    const wrapped = wrapText(leftText, maxLeftChars);
     ensureSpace(wrapped.length * 13 + 8);
     wrapped.forEach((line, idx) => {
       page.commands.push(drawTextCmd(MARGIN_X + 4, page.y, line, 9.2, isBold ? 'F2' : 'F1', leftRgb));
-      if (idx === 0 && rightText) {
-        page.commands.push(drawTextCmd(PAGE_WIDTH - MARGIN_X - 130, page.y, rightText, 9.2, 'F2', rightRgb));
+      if (idx === 0 && safeRight) {
+        page.commands.push(drawTextCmd(rightX, page.y, safeRight, 9.2, 'F2', rightRgb));
       }
       page.y -= 13;
     });
@@ -549,7 +559,7 @@ export function generateQashPdfReport(
   }
   pdfStr += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
 
-  const stamp = referenceDate.toISOString().slice(0, 10);
+  const stamp = formatLocalYmd(referenceDate);
   return {
     bytes: stringToLatin1Bytes(pdfStr),
     filename: `qash-reporte-${period}-${stamp}.pdf`,

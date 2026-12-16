@@ -33,6 +33,7 @@ export const PasswordStrengthMeter: React.FC<PasswordStrengthMeterProps> = ({ pa
     { key: 'let', label: 'Letras', ok: strength.checks.hasLetters },
     { key: 'num', label: 'Números', ok: strength.checks.hasNumbers },
     { key: 'sym', label: 'Símbolo único (!@#)', ok: strength.checks.hasUniqueSymbol },
+    { key: 'pat', label: 'Sin palabras obvias', ok: strength.checks.noWeakPattern },
   ];
 
   return (

@@ -1,9 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Image,
+  Platform,
   Pressable,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   TextInput,
@@ -23,14 +25,28 @@ import { validateAccessSecret } from '../../utils/pinSecurity';
 
 type AuthTabMode = 'login' | 'register' | 'recover';
 
-export const AccountSwitcherView: React.FC = () => {
-  const { loginWithCredentials, createAccount, recoverAccessWithEmail } = useQash();
+interface AccountSwitcherViewProps {
+  initialMode?: AuthTabMode;
+  initialRecoverEmail?: string;
+}
+
+export const AccountSwitcherView: React.FC<AccountSwitcherViewProps> = ({
+  initialMode = 'login',
+  initialRecoverEmail = '',
+}) => {
+  const {
+    loginWithCredentials,
+    createAccount,
+    completeOnboardingSession,
+    enterDemoMode,
+    recoverAccessWithEmail,
+  } = useQash();
   const { colors, isDark, toggleTheme } = useAppTheme();
   const { width } = useWindowDimensions();
   const isWide = width >= 780;
   const styles = useMemo(() => createStyles(colors, isWide), [colors, isWide]);
 
-  const [mode, setMode] = useState<AuthTabMode>('login');
+  const [mode, setMode] = useState<AuthTabMode>(initialMode);
   const [busy, setBusy] = useState(false);
 
   // Estado Iniciar Sesión (aislado sin mostrar cuentas existentes)
@@ -39,8 +55,11 @@ export const AccountSwitcherView: React.FC = () => {
   const [showLoginSecret, setShowLoginSecret] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [loginSuccess, setLoginSuccess] = useState<string | null>(null);
+  const [rotatedRecoveryKey, setRotatedRecoveryKey] = useState<string | null>(null);
+  const [copiedKeyNotice, setCopiedKeyNotice] = useState<string | null>(null);
+  const [hideRecoveryValue, setHideRecoveryValue] = useState(false);
 
-  // Estado Crear Cuenta (estático, sin modal flotante ni selector de tema)
+  // Estado Crear Cuenta (estático, sin almacenar contraseña en estado tras crearla)
   const [nombre, setNombre] = useState('');
   const [regEmail, setRegEmail] = useState('');
   const [moneda, setMoneda] = useState<CurrencyCode>('COP');
@@ -50,19 +69,45 @@ export const AccountSwitcherView: React.FC = () => {
   const [showRegSecret, setShowRegSecret] = useState(false);
   const [regError, setRegError] = useState<string | null>(null);
   const [issuedRecovery, setIssuedRecovery] = useState<{
+    accountId: string;
     email: string;
-    secret: string;
     recoveryKey: string;
+    onboardingToken: string;
   } | null>(null);
 
   // Estado Recuperar acceso asociado al correo
-  const [recEmail, setRecEmail] = useState('');
+  const [recEmail, setRecEmail] = useState(initialRecoverEmail);
   const [recKey, setRecKey] = useState('');
   const [recMethod, setRecMethod] = useState<AccessMethod>('password');
   const [recSecret, setRecSecret] = useState('');
   const [recConfirm, setRecConfirm] = useState('');
   const [showRecSecret, setShowRecSecret] = useState(false);
   const [recError, setRecError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialMode) {
+      setMode(initialMode);
+    }
+    if (initialRecoverEmail) {
+      setRecEmail(initialRecoverEmail);
+    }
+  }, [initialMode, initialRecoverEmail]);
+
+  const handleCopyRecoveryKey = async (keyToCopy: string) => {
+    try {
+      if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(keyToCopy);
+        setCopiedKeyNotice('¡Llave copiada al portapapeles!');
+      } else {
+        await Share.share({
+          message: `Llave personal de recuperación Qash: ${keyToCopy}`,
+        });
+        setCopiedKeyNotice('Usa el menú compartir para guardarla.');
+      }
+    } catch {
+      setCopiedKeyNotice('Selecciona y copia el código manualmente.');
+    }
+  };
 
   const handleLogin = async () => {
     if (busy) return;
@@ -75,7 +120,19 @@ export const AccountSwitcherView: React.FC = () => {
         setLoginError(res.error ?? 'No se pudo iniciar sesión.');
       } else {
         setLoginSecret('');
+        setRotatedRecoveryKey(null);
       }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleEnterDemo = async () => {
+    if (busy) return;
+    setBusy(true);
+    setLoginError(null);
+    try {
+      await enterDemoMode();
     } finally {
       setBusy(false);
     }
@@ -92,7 +149,7 @@ export const AccountSwitcherView: React.FC = () => {
 
     const emailCheck = validateTrustedIdentityEmail(regEmail);
     if (!emailCheck.valid || !emailCheck.normalized) {
-      setRegError(emailCheck.error ?? 'Usa un correo de identidad válido (@gmail.com, etc.).');
+      setRegError(emailCheck.error ?? 'Usa un correo electrónico válido (@gmail.com, etc.).');
       return;
     }
 
@@ -102,7 +159,11 @@ export const AccountSwitcherView: React.FC = () => {
       return;
     }
 
-    if (regConfirm.trim() !== secretCheck.clean) {
+    const confirmMatch =
+      authMethod === 'pin'
+        ? regConfirm.trim() === secretCheck.clean
+        : regConfirm === secretCheck.clean;
+    if (!confirmMatch) {
       setRegError(
         authMethod === 'pin'
           ? 'La confirmación del PIN no coincide.'
@@ -123,10 +184,13 @@ export const AccountSwitcherView: React.FC = () => {
         deferSignIn: true,
       });
 
+      setCopiedKeyNotice(null);
+      setHideRecoveryValue(false);
       setIssuedRecovery({
+        accountId: created.id,
         email: created.email,
-        secret: secretCheck.clean,
         recoveryKey: created.recoveryKey ?? '',
+        onboardingToken: created.onboardingToken ?? '',
       });
       setNombre('');
       setRegEmail('');
@@ -143,11 +207,16 @@ export const AccountSwitcherView: React.FC = () => {
     if (!issuedRecovery || busy) return;
     setBusy(true);
     try {
-      const res = await loginWithCredentials(issuedRecovery.email, issuedRecovery.secret);
+      const res = await completeOnboardingSession(
+        issuedRecovery.accountId,
+        issuedRecovery.onboardingToken,
+      );
+      const email = issuedRecovery.email;
       setIssuedRecovery(null);
+      setCopiedKeyNotice(null);
       if (!res.ok) {
         setMode('login');
-        setLoginEmail(issuedRecovery.email);
+        setLoginEmail(email);
         setLoginError(res.error ?? 'Inicia sesión con tu nueva cuenta.');
       }
     } finally {
@@ -164,7 +233,11 @@ export const AccountSwitcherView: React.FC = () => {
       setRecError(secretCheck.error ?? 'La nueva clave no cumple con los requisitos.');
       return;
     }
-    if (recConfirm.trim() !== secretCheck.clean) {
+    const confirmMatch =
+      recMethod === 'pin'
+        ? recConfirm.trim() === secretCheck.clean
+        : recConfirm === secretCheck.clean;
+    if (!confirmMatch) {
       setRecError(
         recMethod === 'pin'
           ? 'La confirmación del nuevo PIN no coincide.'
@@ -187,6 +260,9 @@ export const AccountSwitcherView: React.FC = () => {
       }
       setLoginEmail(recEmail.trim().toLowerCase());
       setLoginSecret('');
+      setRotatedRecoveryKey(res.recoveryKey ?? null);
+      setCopiedKeyNotice(null);
+      setHideRecoveryValue(false);
       setLoginSuccess('Clave restablecida de forma segura. Ya puedes iniciar sesión.');
       setRecKey('');
       setRecSecret('');
@@ -274,29 +350,29 @@ export const AccountSwitcherView: React.FC = () => {
             />
           </View>
 
-          <StatusBadge label="Privacidad 100% Local" tone="success" />
-          <Text style={styles.heroHeadline}>Bienvenido al control real de tu dinero</Text>
+          <StatusBadge label="Privacidad 100% en tu equipo" tone="success" />
+          <Text style={styles.heroHeadline}>Control fácil y real de tu dinero</Text>
           <Text style={styles.heroLead}>
-            Tu espacio financiero es privado y exclusivo en este dispositivo. Administra ingresos,
-            gastos, ahorros y préstamos sin exponer tus cuentas a terceros.
+            Tu dinero e historial viven solo en este dispositivo. Lleva ingresos, gastos, ahorros y
+            préstamos sin cuentas compartidas ni conexiones externas.
           </Text>
 
           <View style={styles.featureList}>
             {[
               {
                 icon: 'lock-closed-outline' as const,
-                title: 'Acceso privado y aislado',
-                desc: 'Cada usuario accede únicamente con su correo y clave cifrada.',
+                title: 'Cada persona en su espacio',
+                desc: 'Tu correo y clave separan por completo tus finanzas de las de otros usuarios.',
               },
               {
                 icon: 'shield-checkmark-outline' as const,
-                title: 'Hash único PBKDF2-HMAC-SHA256',
-                desc: 'Tus contraseñas, PIN y llaves se guardan con sal única aleatoria.',
+                title: 'Clave protegida en tu dispositivo',
+                desc: 'Tu PIN o contraseña se guarda cifrada para que nadie más pueda abrir tu perfil.',
               },
               {
                 icon: 'phone-portrait-outline' as const,
-                title: 'Diseño ágil móvil y web',
-                desc: 'Pensado para consultar y registrar en segundos desde cualquier pantalla.',
+                title: 'Claro y rápido en móvil o web',
+                desc: 'Registra gastos o abonos en segundos desde cualquier pantalla.',
               },
             ].map((item) => (
               <View key={item.title} style={styles.featureRow}>
@@ -318,19 +394,45 @@ export const AccountSwitcherView: React.FC = () => {
             {issuedRecovery ? (
               <View style={styles.formSection} testID="recovery-key-onboarding">
                 <View style={styles.successHeader}>
-                  <Ionicons name="shield-checkmark" size={28} color={colors.income} />
+                  <Ionicons name="shield-checkmark" size={24} color={colors.income} />
                   <Text style={styles.cardHeading}>¡Cuenta creada con éxito!</Text>
                 </View>
                 <Text style={styles.helperText}>
-                  Guarda tu Llave de Recuperación personal. Como Qash no usa servidores externos, la
-                  necesitarás si olvidas tu PIN o contraseña asociada a {issuedRecovery.email}.
+                  Guarda esta Llave de Recuperación en un lugar seguro. Como Qash no envía correos
+                  ni usa nube, es el único modo de recuperar tu clave si la olvidas.
                 </Text>
 
                 <View style={styles.recoveryCodeBox}>
-                  <Text style={styles.recoveryCodeLabel}>LLAVE DE RECUPERACIÓN ÚNICA</Text>
+                  <Text style={styles.recoveryCodeLabel}>LLAVE DE RECUPERACIÓN (USO ÚNICO)</Text>
                   <Text style={styles.recoveryCodeValue} selectable testID="issued-recovery-key">
-                    {issuedRecovery.recoveryKey}
+                    {hideRecoveryValue ? '••••-••••-••••-••••-••••' : issuedRecovery.recoveryKey}
                   </Text>
+                  <View style={styles.recoveryMiniActions}>
+                    <Pressable
+                      onPress={() => {
+                        void handleCopyRecoveryKey(issuedRecovery.recoveryKey);
+                      }}
+                      style={styles.copyMiniBtn}
+                      testID="copy-recovery-key-btn"
+                    >
+                      <Ionicons name="copy-outline" size={14} color={colors.primary} />
+                      <Text style={styles.copyMiniText}>Copiar llave</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => setHideRecoveryValue((v) => !v)}
+                      style={styles.copyMiniBtn}
+                    >
+                      <Ionicons
+                        name={hideRecoveryValue ? 'eye-outline' : 'eye-off-outline'}
+                        size={14}
+                        color={colors.textSecondary}
+                      />
+                      <Text style={styles.copyMiniText}>
+                        {hideRecoveryValue ? 'Mostrar' : 'Ocultar'}
+                      </Text>
+                    </Pressable>
+                  </View>
+                  {copiedKeyNotice && <Text style={styles.successText}>{copiedKeyNotice}</Text>}
                 </View>
 
                 <PrimaryButton
@@ -402,6 +504,36 @@ export const AccountSwitcherView: React.FC = () => {
                     </Text>
 
                     {loginSuccess && <Text style={styles.successText}>{loginSuccess}</Text>}
+                    {rotatedRecoveryKey && (
+                      <View style={styles.recoveryCodeBox} testID="rotated-recovery-box">
+                        <Text style={styles.recoveryCodeLabel}>
+                          NUEVA LLAVE DE RECUPERACIÓN (LA ANTERIOR YA EXPIRÓ)
+                        </Text>
+                        <Text style={styles.recoveryCodeValue} selectable>
+                          {hideRecoveryValue ? '••••-••••-••••-••••-••••' : rotatedRecoveryKey}
+                        </Text>
+                        <View style={styles.recoveryMiniActions}>
+                          <Pressable
+                            onPress={() => {
+                              void handleCopyRecoveryKey(rotatedRecoveryKey);
+                            }}
+                            style={styles.copyMiniBtn}
+                          >
+                            <Ionicons name="copy-outline" size={14} color={colors.primary} />
+                            <Text style={styles.copyMiniText}>Copiar nueva llave</Text>
+                          </Pressable>
+                          <Pressable
+                            onPress={() => setHideRecoveryValue((v) => !v)}
+                            style={styles.copyMiniBtn}
+                          >
+                            <Text style={styles.copyMiniText}>
+                              {hideRecoveryValue ? 'Mostrar' : 'Ocultar'}
+                            </Text>
+                          </Pressable>
+                        </View>
+                        {copiedKeyNotice && <Text style={styles.successText}>{copiedKeyNotice}</Text>}
+                      </View>
+                    )}
 
                     <Text style={styles.label}>Correo electrónico</Text>
                     <TextInput
@@ -431,6 +563,9 @@ export const AccountSwitcherView: React.FC = () => {
                         placeholder="Ingresa tu PIN o contraseña"
                         placeholderTextColor={colors.textMuted}
                         autoCapitalize="none"
+                        autoCorrect={false}
+                        autoComplete="off"
+                        spellCheck={false}
                         secureTextEntry={!showLoginSecret}
                         maxLength={64}
                         style={[styles.input, styles.passwordFlexInput]}
@@ -473,6 +608,28 @@ export const AccountSwitcherView: React.FC = () => {
                         ¿Olvidaste tu PIN o contraseña? Recupéralo aquí
                       </Text>
                     </Pressable>
+
+                    <View style={styles.demoDivider}>
+                      <Text style={styles.microHint}>
+                        ¿Solo quieres conocer la app sin crear cuenta?
+                      </Text>
+                      <PrimaryButton
+                        label="Probar modo demo (datos de ejemplo)"
+                        variant="secondary"
+                        onPress={() => {
+                          void handleEnterDemo();
+                        }}
+                        disabled={busy}
+                        testID="auth-enter-demo-btn"
+                      />
+                    </View>
+
+                    {Platform.OS === 'web' && (
+                      <Text style={styles.microHint}>
+                        Nota en navegador: tus datos quedan en este navegador; usa clave fuerte y
+                        cierra sesión en equipos compartidos.
+                      </Text>
+                    )}
                   </View>
                 )}
 
@@ -491,7 +648,7 @@ export const AccountSwitcherView: React.FC = () => {
                         setNombre(v);
                         if (regError) setRegError(null);
                       }}
-                      placeholder="Ej. Edwin Esquivel"
+                      placeholder="Ej. María López"
                       placeholderTextColor={colors.textMuted}
                       maxLength={80}
                       style={styles.input}
@@ -519,9 +676,13 @@ export const AccountSwitcherView: React.FC = () => {
                       @yahoo.com, @proton.me o .edu).
                     </Text>
 
-                    <Text style={styles.label}>Moneda base</Text>
+                    <Text style={styles.label}>Moneda principal</Text>
                     <View style={styles.chipsRow}>
-                      {(['COP', 'USD', 'EUR'] as CurrencyCode[]).map((c) => {
+                      {([
+                        ['COP', 'COP ($)'],
+                        ['USD', 'USD (US$)'],
+                        ['EUR', 'EUR (€)'],
+                      ] as Array<[CurrencyCode, string]>).map(([c, label]) => {
                         const active = moneda === c;
                         return (
                           <Pressable
@@ -531,7 +692,7 @@ export const AccountSwitcherView: React.FC = () => {
                             testID={`register-currency-${c}`}
                           >
                             <Text style={[styles.chipText, active && styles.chipTextActive]}>
-                              {c}
+                              {label}
                             </Text>
                           </Pressable>
                         );
@@ -553,20 +714,37 @@ export const AccountSwitcherView: React.FC = () => {
                     {authMethod === 'pin' ? (
                       <>
                         <Text style={styles.label}>PIN numérico (4 a 6 dígitos)</Text>
-                        <TextInput
-                          value={regSecret}
-                          onChangeText={(v) => {
-                            setRegSecret(v.replace(/\D/g, '').slice(0, 6));
-                            if (regError) setRegError(null);
-                          }}
-                          placeholder="Ej. 5839"
-                          placeholderTextColor={colors.textMuted}
-                          keyboardType="numeric"
-                          secureTextEntry={!showRegSecret}
-                          maxLength={6}
-                          style={styles.input}
-                          testID="new-account-pin-input"
-                        />
+                        <View style={styles.passwordInputRow}>
+                          <TextInput
+                            value={regSecret}
+                            onChangeText={(v) => {
+                              setRegSecret(v.replace(/\D/g, '').slice(0, 6));
+                              if (regError) setRegError(null);
+                            }}
+                            placeholder="Ej. 5839"
+                            placeholderTextColor={colors.textMuted}
+                            keyboardType="numeric"
+                            autoCorrect={false}
+                            autoComplete="off"
+                            spellCheck={false}
+                            secureTextEntry={!showRegSecret}
+                            maxLength={6}
+                            style={[styles.input, styles.passwordFlexInput]}
+                            testID="new-account-pin-input"
+                          />
+                          <Pressable
+                            onPress={() => setShowRegSecret((s) => !s)}
+                            style={styles.eyeBtn}
+                            accessibilityLabel="Mostrar u ocultar PIN"
+                            testID="register-secret-eye-btn"
+                          >
+                            <Ionicons
+                              name={showRegSecret ? 'eye-off-outline' : 'eye-outline'}
+                              size={20}
+                              color={colors.textSecondary}
+                            />
+                          </Pressable>
+                        </View>
 
                         <Text style={styles.label}>Confirma tu PIN</Text>
                         <TextInput
@@ -578,6 +756,9 @@ export const AccountSwitcherView: React.FC = () => {
                           placeholder="Vuelve a escribir tu PIN"
                           placeholderTextColor={colors.textMuted}
                           keyboardType="numeric"
+                          autoCorrect={false}
+                          autoComplete="off"
+                          spellCheck={false}
                           secureTextEntry={!showRegSecret}
                           maxLength={6}
                           style={styles.input}
@@ -594,9 +775,12 @@ export const AccountSwitcherView: React.FC = () => {
                               setRegSecret(v);
                               if (regError) setRegError(null);
                             }}
-                            placeholder="Ej. Qash$2026!"
+                            placeholder="Ej. Nube#Verde94!"
                             placeholderTextColor={colors.textMuted}
                             autoCapitalize="none"
+                            autoCorrect={false}
+                            autoComplete="off"
+                            spellCheck={false}
                             secureTextEntry={!showRegSecret}
                             maxLength={64}
                             style={[styles.input, styles.passwordFlexInput]}
@@ -606,6 +790,7 @@ export const AccountSwitcherView: React.FC = () => {
                             onPress={() => setShowRegSecret((s) => !s)}
                             style={styles.eyeBtn}
                             accessibilityLabel="Mostrar u ocultar contraseña"
+                            testID="register-secret-eye-btn"
                           >
                             <Ionicons
                               name={showRegSecret ? 'eye-off-outline' : 'eye-outline'}
@@ -627,6 +812,9 @@ export const AccountSwitcherView: React.FC = () => {
                           placeholder="Vuelve a escribir tu contraseña"
                           placeholderTextColor={colors.textMuted}
                           autoCapitalize="none"
+                          autoCorrect={false}
+                          autoComplete="off"
+                          spellCheck={false}
                           secureTextEntry={!showRegSecret}
                           maxLength={64}
                           style={styles.input}
@@ -672,17 +860,20 @@ export const AccountSwitcherView: React.FC = () => {
                       testID="recover-email-input"
                     />
 
-                    <Text style={styles.label}>Llave de Recuperación (QASH-XXXX-XXXX)</Text>
+                    <Text style={styles.label}>Llave de Recuperación (QASH-XXXX-XXXX-XXXX-XXXX)</Text>
                     <TextInput
                       value={recKey}
                       onChangeText={(v) => {
                         setRecKey(v.toUpperCase());
                         if (recError) setRecError(null);
                       }}
-                      placeholder="QASH-XXXX-XXXX"
+                      placeholder="QASH-XXXX-XXXX-XXXX-XXXX"
                       placeholderTextColor={colors.textMuted}
                       autoCapitalize="characters"
-                      maxLength={24}
+                      autoCorrect={false}
+                      autoComplete="off"
+                      spellCheck={false}
+                      maxLength={30}
                       style={styles.input}
                       testID="recover-key-input"
                     />
@@ -702,17 +893,33 @@ export const AccountSwitcherView: React.FC = () => {
                     {recMethod === 'pin' ? (
                       <>
                         <Text style={styles.label}>Nuevo PIN (4 a 6 dígitos)</Text>
-                        <TextInput
-                          value={recSecret}
-                          onChangeText={(v) => setRecSecret(v.replace(/\D/g, '').slice(0, 6))}
-                          placeholder="Ej. 4829"
-                          placeholderTextColor={colors.textMuted}
-                          keyboardType="numeric"
-                          secureTextEntry={!showRecSecret}
-                          maxLength={6}
-                          style={styles.input}
-                          testID="recover-pin-input"
-                        />
+                        <View style={styles.passwordInputRow}>
+                          <TextInput
+                            value={recSecret}
+                            onChangeText={(v) => setRecSecret(v.replace(/\D/g, '').slice(0, 6))}
+                            placeholder="Ej. 4829"
+                            placeholderTextColor={colors.textMuted}
+                            keyboardType="numeric"
+                            autoCorrect={false}
+                            autoComplete="off"
+                            spellCheck={false}
+                            secureTextEntry={!showRecSecret}
+                            maxLength={6}
+                            style={[styles.input, styles.passwordFlexInput]}
+                            testID="recover-pin-input"
+                          />
+                          <Pressable
+                            onPress={() => setShowRecSecret((s) => !s)}
+                            style={styles.eyeBtn}
+                            accessibilityLabel="Mostrar u ocultar nuevo PIN"
+                          >
+                            <Ionicons
+                              name={showRecSecret ? 'eye-off-outline' : 'eye-outline'}
+                              size={20}
+                              color={colors.textSecondary}
+                            />
+                          </Pressable>
+                        </View>
                         <Text style={styles.label}>Confirmar nuevo PIN</Text>
                         <TextInput
                           value={recConfirm}
@@ -720,6 +927,9 @@ export const AccountSwitcherView: React.FC = () => {
                           placeholder="Repite tu nuevo PIN"
                           placeholderTextColor={colors.textMuted}
                           keyboardType="numeric"
+                          autoCorrect={false}
+                          autoComplete="off"
+                          spellCheck={false}
                           secureTextEntry={!showRecSecret}
                           maxLength={6}
                           style={styles.input}
@@ -733,9 +943,12 @@ export const AccountSwitcherView: React.FC = () => {
                           <TextInput
                             value={recSecret}
                             onChangeText={(v) => setRecSecret(v)}
-                            placeholder="Ej. NuevaClave$2026"
+                            placeholder="Ej. Nube#Verde94!"
                             placeholderTextColor={colors.textMuted}
                             autoCapitalize="none"
+                            autoCorrect={false}
+                            autoComplete="off"
+                            spellCheck={false}
                             secureTextEntry={!showRecSecret}
                             maxLength={64}
                             style={[styles.input, styles.passwordFlexInput]}
@@ -744,6 +957,7 @@ export const AccountSwitcherView: React.FC = () => {
                           <Pressable
                             onPress={() => setShowRecSecret((s) => !s)}
                             style={styles.eyeBtn}
+                            accessibilityLabel="Mostrar u ocultar nueva contraseña"
                           >
                             <Ionicons
                               name={showRecSecret ? 'eye-off-outline' : 'eye-outline'}
@@ -760,6 +974,9 @@ export const AccountSwitcherView: React.FC = () => {
                           placeholder="Repite tu nueva contraseña"
                           placeholderTextColor={colors.textMuted}
                           autoCapitalize="none"
+                          autoCorrect={false}
+                          autoComplete="off"
+                          spellCheck={false}
                           secureTextEntry={!showRecSecret}
                           maxLength={64}
                           style={styles.input}
@@ -843,9 +1060,9 @@ const createStyles = (colors: ThemeColors, isWide: boolean) =>
       width: '100%',
       maxWidth: 960,
       alignSelf: 'center',
-      flexDirection: isWide ? 'row' : 'column',
+      flexDirection: isWide ? 'row' : 'column-reverse',
       alignItems: isWide ? 'flex-start' : 'stretch',
-      gap: isWide ? spacing.xxxl : spacing.xl,
+      gap: isWide ? spacing.xxxl : spacing.lg,
     },
     heroColumn: {
       flex: isWide ? 1 : undefined,
@@ -1087,19 +1304,50 @@ const createStyles = (colors: ThemeColors, isWide: boolean) =>
       borderWidth: 1,
       borderColor: colors.primary,
       borderRadius: radii.md,
-      padding: spacing.lg,
+      padding: spacing.md,
       alignItems: 'center',
-      gap: 4,
+      gap: 6,
       marginVertical: spacing.xs,
     },
     recoveryCodeLabel: {
       ...typography.micro,
       color: colors.textSecondary,
+      textAlign: 'center',
     },
     recoveryCodeValue: {
-      ...typography.h1,
+      ...typography.h2,
       color: colors.primary,
-      letterSpacing: 1.5,
+      letterSpacing: 1,
+      textAlign: 'center',
+    },
+    recoveryMiniActions: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+      marginTop: 2,
+    },
+    copyMiniBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: 5,
+      borderRadius: radii.pill,
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    copyMiniText: {
+      ...typography.micro,
+      color: colors.textPrimary,
+      fontWeight: '600',
+    },
+    demoDivider: {
+      marginTop: spacing.sm,
+      paddingTop: spacing.sm,
+      borderTopWidth: 1,
+      borderTopColor: colors.borderSoft,
+      gap: spacing.xs,
     },
     errorText: {
       ...typography.caption,

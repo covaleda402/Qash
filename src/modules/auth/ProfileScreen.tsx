@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { File, Paths } from 'expo-file-system';
+import { Directory, File, Paths } from 'expo-file-system';
 import * as LocalAuthentication from 'expo-local-authentication';
 import * as Sharing from 'expo-sharing';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -9,6 +9,7 @@ import {
   Platform,
   Pressable,
   ScrollView,
+  Share,
   StyleSheet,
   Switch,
   Text,
@@ -40,12 +41,10 @@ import { validateTrustedIdentityEmail } from '../../utils/formatters';
 import { filterSnapshotForExport } from '../../utils/pdfExport';
 import {
   clearPinLockoutState,
-  clearStoredPinHash,
   hasStoredPinHash,
   loadPinLockoutState,
   MAX_PIN_ATTEMPTS_BEFORE_LOCK,
   recordPinFailureAttempt,
-  savePinHash,
   validateAccessSecret,
   verifyStoredPin,
 } from '../../utils/pinSecurity';
@@ -53,6 +52,7 @@ import {
 interface ProfileScreenProps {
   onLockNow: () => void;
   onPinConfigured?: () => void;
+  onBiometricPromptStateChange?: (active: boolean) => void;
 }
 
 const COLOR_SWATCHES = ['#059669', '#0284C7', '#F97316', '#7C3AED', '#EC4899', '#E11D48'];
@@ -64,10 +64,13 @@ const EXPORT_PERIODS: Array<{ key: ExportPeriod; label: string }> = [
   { key: 'hoy', label: 'Hoy' },
 ];
 
-export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinConfigured }) => {
+export const ProfileScreen: React.FC<ProfileScreenProps> = ({
+  onLockNow,
+  onPinConfigured,
+  onBiometricPromptStateChange,
+}) => {
   const {
     profile,
-    accounts,
     categories,
     transactions,
     loans,
@@ -75,9 +78,12 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
     savingsGoals,
     pendingNotifications,
     updateProfile,
+    configureLocalSecurity,
+    setBiometricPreference,
     changeAccountEmail,
     regenerateRecoveryKey,
     addCategory,
+    updateCategory,
     deleteCategory,
     exportAsJson,
     exportAsCsv,
@@ -100,6 +106,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
   const [nombre, setNombre] = useState(profile.nombre);
   const [profileError, setProfileError] = useState<string | null>(null);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
+  const [currencyNotice, setCurrencyNotice] = useState<string | null>(null);
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [avatarStatus, setAvatarStatus] = useState<string | null>(null);
   const [avatarError, setAvatarError] = useState<string | null>(null);
@@ -107,6 +114,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
   // Cambio de correo estando logueado
   const [nextEmail, setNextEmail] = useState(profile.email);
   const [emailCurrentSecret, setEmailCurrentSecret] = useState('');
+  const [showEmailSecret, setShowEmailSecret] = useState(false);
   const [emailError, setEmailError] = useState<string | null>(null);
   const [emailSuccess, setEmailSuccess] = useState<string | null>(null);
   const [emailBusy, setEmailBusy] = useState(false);
@@ -118,11 +126,15 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
   const [currentPinInput, setCurrentPinInput] = useState('');
   const [newPinInput, setNewPinInput] = useState('');
   const [confirmPinInput, setConfirmPinInput] = useState('');
+  const [showCurrentPin, setShowCurrentPin] = useState(false);
+  const [showNewPin, setShowNewPin] = useState(false);
   const [hasPinConfigured, setHasPinConfigured] = useState(profile.pin_habilitado);
   const [pinError, setPinError] = useState<string | null>(null);
   const [pinSuccess, setPinSuccess] = useState<string | null>(null);
   const [pinBusy, setPinBusy] = useState(false);
   const [revealedRecoveryKey, setRevealedRecoveryKey] = useState<string | null>(null);
+  const [hideRecoveryValue, setHideRecoveryValue] = useState(false);
+  const [copiedRecoveryNotice, setCopiedRecoveryNotice] = useState<string | null>(null);
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
   const [biometricStatus, setBiometricStatus] = useState<string | null>(null);
   const [biometricBusy, setBiometricBusy] = useState(false);
@@ -132,6 +144,13 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
   const [catType, setCatType] = useState<TransactionType>('gasto');
   const [catColor, setCatColor] = useState(COLOR_SWATCHES[0]);
   const [catError, setCatError] = useState<string | null>(null);
+  const [editCategoryTarget, setEditCategoryTarget] = useState<{
+    id: string;
+    nombre: string;
+    color: string;
+  } | null>(null);
+  const [editCatName, setEditCatName] = useState('');
+  const [editCatColor, setEditCatColor] = useState(COLOR_SWATCHES[0]);
 
   // Exportación local JSON/CSV/PDF por período
   const [exportPeriod, setExportPeriod] = useState<ExportPeriod>('todo');
@@ -141,6 +160,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
     isPdf?: boolean;
   } | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [exportCopiedMsg, setExportCopiedMsg] = useState<string | null>(null);
 
   // Modales destructivos protegidos
   const [resetModalOpen, setResetModalOpen] = useState(false);
@@ -294,7 +314,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
         return false;
       }
 
-      const ok = await verifyStoredPin(candidate.trim(), profile.id);
+      const ok = await verifyStoredPin(candidate, profile.id);
       if (!ok) {
         const failure = await recordPinFailureAttempt(profile.id);
         if (failure.lockedUntil > Date.now()) {
@@ -324,7 +344,11 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
       );
       return false;
     }
-    if (confirmPinInput.trim() !== validation.clean) {
+    const confirmMatches =
+      securityMethod === 'pin'
+        ? confirmPinInput.trim() === validation.clean
+        : confirmPinInput === validation.clean;
+    if (!confirmMatches) {
       setPinError(
         securityMethod === 'pin'
           ? 'Confirma el mismo PIN numérico en ambos campos.'
@@ -332,26 +356,23 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
       );
       return false;
     }
-    if (hasPinConfigured) {
-      const currentOk = await verifyCurrentPinWithLockout(currentPinInput, setPinError);
-      if (!currentOk) return false;
-    }
-    try {
-      await savePinHash(validation.clean, profile.id);
-      await clearPinLockoutState(profile.id);
-    } catch {
-      if (mountedRef.current) {
-        setPinError('No se pudo guardar tu clave en el almacenamiento seguro del dispositivo.');
-      }
+
+    const res = await configureLocalSecurity({
+      enable: true,
+      method: securityMethod,
+      newSecret: validation.clean,
+      currentSecret: currentPinInput,
+    });
+    if (!mountedRef.current) return false;
+    if (!res.ok) {
+      setPinError(res.error ?? 'No se pudo guardar tu clave segura.');
       return false;
     }
-    if (!mountedRef.current) return false;
     setHasPinConfigured(true);
     setCurrentPinInput('');
     setNewPinInput('');
     setConfirmPinInput('');
     onPinConfigured?.();
-    updateProfile({ pin_habilitado: true, auth_method: securityMethod });
     return true;
   };
 
@@ -367,32 +388,27 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
         if (saved && mountedRef.current) {
           setPinSuccess(
             securityMethod === 'pin'
-              ? 'PIN guardado con hash único PBKDF2 y bloqueo activado.'
-              : 'Contraseña segura guardada con hash único PBKDF2 y bloqueo activado.',
+              ? 'PIN guardado con cifrado local y bloqueo activado.'
+              : 'Contraseña segura guardada y bloqueo activado.',
           );
         }
         return;
       }
 
-      if (hasPinConfigured) {
-        const currentOk = await verifyCurrentPinWithLockout(currentPinInput, setPinError);
-        if (!currentOk) return;
-      }
-      try {
-        await clearStoredPinHash(profile.id);
-        await clearPinLockoutState(profile.id);
-      } catch {
-        if (mountedRef.current) {
-          setPinError('No se pudo eliminar la clave del almacenamiento seguro.');
-        }
+      const res = await configureLocalSecurity({
+        enable: false,
+        method: securityMethod,
+        currentSecret: currentPinInput,
+      });
+      if (!mountedRef.current) return;
+      if (!res.ok) {
+        setPinError(res.error ?? 'No se pudo desactivar el bloqueo local.');
         return;
       }
-      if (!mountedRef.current) return;
       setHasPinConfigured(false);
       setCurrentPinInput('');
       setNewPinInput('');
       setConfirmPinInput('');
-      updateProfile({ pin_habilitado: false, biometria_habilitada: false });
       setPinSuccess('Bloqueo local desactivado.');
     } finally {
       if (mountedRef.current) {
@@ -411,8 +427,8 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
       if (saved && mountedRef.current) {
         setPinSuccess(
           securityMethod === 'pin'
-            ? 'PIN actualizado con sal y hash PBKDF2 único.'
-            : 'Contraseña segura actualizada con sal y hash PBKDF2 único.',
+            ? 'PIN actualizado correctamente en el dispositivo.'
+            : 'Contraseña segura actualizada en el dispositivo.',
         );
       }
     } finally {
@@ -426,6 +442,8 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
     if (pinBusy) return;
     setPinBusy(true);
     setRecoveryError(null);
+    setCopiedRecoveryNotice(null);
+    setHideRecoveryValue(false);
     setRevealedRecoveryKey(null);
     try {
       const res = await regenerateRecoveryKey(currentPinInput);
@@ -443,20 +461,34 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
     }
   };
 
+  const handleCopyText = async (text: string, onDone: (msg: string) => void) => {
+    try {
+      if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        onDone('¡Copiado al portapapeles!');
+      } else {
+        await Share.share({ message: text });
+        onDone('Listo en menú compartir.');
+      }
+    } catch {
+      onDone('Selecciona y copia el texto.');
+    }
+  };
+
   const handleToggleBiometrics = async (enabled: boolean) => {
     if (biometricBusy) return;
     if (!enabled) {
-      updateProfile({ biometria_habilitada: false });
+      setBiometricPreference(false);
       setBiometricStatus('Desbloqueo biométrico desactivado.');
       return;
     }
     if (!profile.pin_habilitado && !hasPinConfigured) {
-      updateProfile({ biometria_habilitada: false });
+      setBiometricPreference(false);
       setBiometricStatus('Activa primero un PIN o contraseña local antes de habilitar la biometría.');
       return;
     }
     if (Platform.OS === 'web') {
-      updateProfile({ biometria_habilitada: false });
+      setBiometricPreference(false);
       setBiometricStatus('La biometría solo funciona en dispositivos móviles Android/iOS.');
       return;
     }
@@ -467,7 +499,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
       const compatible = await LocalAuthentication.hasHardwareAsync();
       if (!compatible) {
         if (!mountedRef.current) return;
-        updateProfile({ biometria_habilitada: false });
+        setBiometricPreference(false);
         setBiometricStatus('Este dispositivo no cuenta con lector de huella o reconocimiento facial.');
         return;
       }
@@ -475,7 +507,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
       const enrolled = await LocalAuthentication.isEnrolledAsync();
       if (!enrolled) {
         if (!mountedRef.current) return;
-        updateProfile({ biometria_habilitada: false });
+        setBiometricPreference(false);
         setBiometricStatus(
           'No hay huella o rostro registrado en los ajustes de seguridad de este dispositivo.',
         );
@@ -484,11 +516,14 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
 
       if (typeof LocalAuthentication.getEnrolledLevelAsync === 'function') {
         const level = await LocalAuthentication.getEnrolledLevelAsync();
-        if (level < LocalAuthentication.SecurityLevel.BIOMETRIC_WEAK) {
+        const strongLevel =
+          LocalAuthentication.SecurityLevel.BIOMETRIC_STRONG ??
+          LocalAuthentication.SecurityLevel.BIOMETRIC_WEAK;
+        if (level < strongLevel) {
           if (!mountedRef.current) return;
-          updateProfile({ biometria_habilitada: false });
+          setBiometricPreference(false);
           setBiometricStatus(
-            'El nivel biométrico configurado en el dispositivo no es suficiente; registra huella o rostro primero.',
+            'Tu teléfono necesita biometría fuerte (huella/sensor clase 3) configurada en Ajustes.',
           );
           return;
         }
@@ -503,16 +538,18 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
         else if (hasFinger && !hasFace) sensorText = 'Huella Digital';
       }
 
-      // Exigir prueba real del sensor antes de activar en móvil
+      // Exigir prueba real del sensor antes de activar en móvil con biometría fuerte Clase 3
+      onBiometricPromptStateChange?.(true);
       const authResult = await LocalAuthentication.authenticateAsync({
         promptMessage: `Confirma tu ${sensorText.toLowerCase()} para activar en Qash`,
         cancelLabel: 'Cancelar',
         disableDeviceFallback: true,
+        biometricsSecurityLevel: 'strong',
       });
 
       if (!mountedRef.current) return;
       if (!authResult.success) {
-        updateProfile({ biometria_habilitada: false });
+        setBiometricPreference(false);
         setBiometricStatus(
           authResult.error === 'lockout'
             ? 'Sensor biométrico bloqueado temporalmente por el dispositivo.'
@@ -521,14 +558,15 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
         return;
       }
 
-      updateProfile({ biometria_habilitada: true });
+      setBiometricPreference(true);
       setBiometricStatus(`Biometría (${sensorText}) verificada y activada correctamente.`);
     } catch {
       if (mountedRef.current) {
-        updateProfile({ biometria_habilitada: false });
+        setBiometricPreference(false);
         setBiometricStatus('No fue posible validar el sensor biométrico del dispositivo.');
       }
     } finally {
+      onBiometricPromptStateChange?.(false);
       if (mountedRef.current) {
         setBiometricBusy(false);
       }
@@ -561,8 +599,25 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
     setDeleteCategoryTarget(null);
   };
 
+  const prepareNativeExportFile = (filename: string): File => {
+    const dir = new Directory(Paths.cache, 'qash-exports');
+    try {
+      if (!dir.exists) {
+        dir.create({ intermediates: true, idempotent: true });
+      }
+      const targetFile = new File(dir, filename);
+      targetFile.create({ overwrite: true });
+      return targetFile;
+    } catch {
+      const fallbackFile = new File(Paths.cache, filename);
+      fallbackFile.create({ overwrite: true });
+      return fallbackFile;
+    }
+  };
+
   const handleExport = async (kind: 'json' | 'csv' | 'pdf') => {
     setExportError(null);
+    setExportCopiedMsg(null);
     if (kind === 'pdf') {
       const pdfReport = exportAsPdf(exportPeriod);
       if (Platform.OS === 'web' && typeof document !== 'undefined') {
@@ -584,11 +639,9 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
           setExportError('No se pudo descargar el PDF en el navegador; revisa el resumen local.');
         }
       } else {
-        let tempFile: File | null = null;
         try {
-          tempFile = new File(Paths.cache, pdfReport.filename);
-          tempFile.create({ overwrite: true });
-          tempFile.write(pdfReport.bytes);
+          const tempFile = prepareNativeExportFile(pdfReport.filename);
+          await tempFile.write(pdfReport.bytes);
           if (await Sharing.isAvailableAsync()) {
             await Sharing.shareAsync(tempFile.uri, {
               mimeType: 'application/pdf',
@@ -596,15 +649,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
             });
           }
         } catch {
-          setExportError('No se pudo compartir el archivo PDF desde la caché local.');
-        } finally {
-          if (tempFile) {
-            try {
-              tempFile.delete();
-            } catch {
-              // Ignorar
-            }
-          }
+          setExportError('No se pudo compartir el archivo PDF desde el almacenamiento local.');
         }
       }
       setExportPreview({
@@ -615,7 +660,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
       return;
     }
 
-    const content = kind === 'json' ? exportAsJson() : exportAsCsv();
+    const content = kind === 'json' ? exportAsJson(exportPeriod) : exportAsCsv(exportPeriod);
     if (Platform.OS === 'web' && typeof document !== 'undefined') {
       try {
         const blob = new Blob([content], {
@@ -624,7 +669,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = url;
-        link.download = `qash-respaldo.${kind}`;
+        link.download = `qash-respaldo-${exportPeriod}.${kind}`;
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
@@ -638,11 +683,9 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
         );
       }
     } else {
-      let tempFile: File | null = null;
       try {
-        tempFile = new File(Paths.cache, `qash-respaldo-${Date.now()}.${kind}`);
-        tempFile.create({ overwrite: true });
-        tempFile.write(content);
+        const tempFile = prepareNativeExportFile(`qash-respaldo-${exportPeriod}.${kind}`);
+        await tempFile.write(content);
         if (await Sharing.isAvailableAsync()) {
           await Sharing.shareAsync(tempFile.uri, {
             mimeType: kind === 'json' ? 'application/json' : 'text/csv',
@@ -652,14 +695,6 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
         setExportError(
           'No se pudo compartir el respaldo desde caché; revisa la vista previa local.',
         );
-      } finally {
-        if (tempFile) {
-          try {
-            tempFile.delete();
-          } catch {
-            // Ignorar si ya fue eliminado por el sistema
-          }
-        }
       }
     }
     setExportPreview({
@@ -829,21 +864,31 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
           testID="profile-name-input"
         />
 
-        <Text style={styles.label}>Moneda base</Text>
+        <Text style={styles.label}>Moneda principal</Text>
         <View style={styles.rowGap}>
-          {(['COP', 'USD', 'EUR'] as CurrencyCode[]).map((curr) => {
+          {([
+            ['COP', 'COP ($ Pesos)'],
+            ['USD', 'USD (US$ Dólares)'],
+            ['EUR', 'EUR (€ Euros)'],
+          ] as Array<[CurrencyCode, string]>).map(([curr, label]) => {
             const active = profile.moneda === curr;
             return (
               <Pressable
                 key={curr}
-                onPress={() => updateProfile({ moneda: curr })}
+                onPress={() => {
+                  updateProfile({ moneda: curr });
+                  setCurrencyNotice(
+                    `Moneda mostrada cambiada a ${curr}. Tus montos existentes mantienen su mismo número y no se convierten por tasa de cambio.`,
+                  );
+                }}
                 style={[styles.chip, active && styles.chipActive]}
               >
-                <Text style={[styles.chipText, active && styles.chipTextActive]}>{curr}</Text>
+                <Text style={[styles.chipText, active && styles.chipTextActive]}>{label}</Text>
               </Pressable>
             );
           })}
         </View>
+        {currencyNotice && <Text style={styles.infoText}>{currencyNotice}</Text>}
 
         {profileError && <Text style={styles.errorText}>{profileError}</Text>}
         {savedMsg && <Text style={styles.successText}>{savedMsg}</Text>}
@@ -871,20 +916,36 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
           testID="profile-email-input"
         />
         {(hasPinConfigured || profile.pin_habilitado) && (
-          <TextInput
-            value={emailCurrentSecret}
-            onChangeText={(val) => {
-              setEmailCurrentSecret(val);
-              if (emailError) setEmailError(null);
-            }}
-            placeholder="Confirma tu PIN o contraseña actual"
-            placeholderTextColor={colors.textMuted}
-            autoCapitalize="none"
-            secureTextEntry
-            maxLength={64}
-            style={styles.input}
-            testID="profile-email-secret-input"
-          />
+          <View style={styles.passwordInputRow}>
+            <TextInput
+              value={emailCurrentSecret}
+              onChangeText={(val) => {
+                setEmailCurrentSecret(val);
+                if (emailError) setEmailError(null);
+              }}
+              placeholder="Confirma tu PIN o contraseña actual"
+              placeholderTextColor={colors.textMuted}
+              autoCapitalize="none"
+              autoCorrect={false}
+              autoComplete="off"
+              spellCheck={false}
+              secureTextEntry={!showEmailSecret}
+              maxLength={64}
+              style={[styles.input, { flex: 1 }]}
+              testID="profile-email-secret-input"
+            />
+            <Pressable
+              onPress={() => setShowEmailSecret((s) => !s)}
+              style={styles.eyeIconBtn}
+              accessibilityLabel="Mostrar u ocultar clave actual"
+            >
+              <Ionicons
+                name={showEmailSecret ? 'eye-off-outline' : 'eye-outline'}
+                size={20}
+                color={colors.textSecondary}
+              />
+            </Pressable>
+          </View>
         )}
         {emailError && <Text style={styles.errorText}>{emailError}</Text>}
         {emailSuccess && <Text style={styles.successText}>{emailSuccess}</Text>}
@@ -907,7 +968,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
           <View style={{ flex: 1 }}>
             <Text style={styles.switchTitle}>Bloqueo local con PIN o Contraseña</Text>
             <Text style={styles.switchHint}>
-              Cada credencial se almacena con sal aleatoria y hash PBKDF2 único
+              Tu clave se cifra localmente en el dispositivo para proteger tus finanzas
             </Text>
           </View>
           <Switch
@@ -924,20 +985,36 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
               <Text style={styles.label}>
                 PIN o contraseña actual (requerido para cambiar, desactivar o regenerar llave)
               </Text>
-              <TextInput
-                value={currentPinInput}
-                onChangeText={(val) => {
-                  setCurrentPinInput(val);
-                  if (pinError) setPinError(null);
-                }}
-                placeholder="Ingresa tu PIN o contraseña actual"
-                placeholderTextColor={colors.textMuted}
-                autoCapitalize="none"
-                secureTextEntry
-                maxLength={64}
-                style={styles.input}
-                testID="profile-current-pin-input"
-              />
+              <View style={styles.passwordInputRow}>
+                <TextInput
+                  value={currentPinInput}
+                  onChangeText={(val) => {
+                    setCurrentPinInput(val);
+                    if (pinError) setPinError(null);
+                  }}
+                  placeholder="Ingresa tu PIN o contraseña actual"
+                  placeholderTextColor={colors.textMuted}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  autoComplete="off"
+                  spellCheck={false}
+                  secureTextEntry={!showCurrentPin}
+                  maxLength={64}
+                  style={[styles.input, { flex: 1 }]}
+                  testID="profile-current-pin-input"
+                />
+                <Pressable
+                  onPress={() => setShowCurrentPin((s) => !s)}
+                  style={styles.eyeIconBtn}
+                  accessibilityLabel="Mostrar u ocultar clave actual"
+                >
+                  <Ionicons
+                    name={showCurrentPin ? 'eye-off-outline' : 'eye-outline'}
+                    size={20}
+                    color={colors.textSecondary}
+                  />
+                </Pressable>
+              </View>
             </>
           )}
 
@@ -971,21 +1048,37 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
               ? 'Nuevo PIN numérico (4-6 dígitos)'
               : 'Nueva contraseña segura (letras, números y símbolo único)'}
           </Text>
-          <TextInput
-            value={newPinInput}
-            onChangeText={(val) => {
-              setNewPinInput(securityMethod === 'pin' ? val.replace(/\D/g, '').slice(0, 6) : val);
-              if (pinError) setPinError(null);
-            }}
-            placeholder={securityMethod === 'pin' ? 'Ej. 5839' : 'Ej. Qash$Segura2026!'}
-            placeholderTextColor={colors.textMuted}
-            keyboardType={securityMethod === 'pin' ? 'numeric' : 'default'}
-            autoCapitalize="none"
-            secureTextEntry
-            maxLength={securityMethod === 'pin' ? 6 : 64}
-            style={styles.input}
-            testID="profile-pin-input"
-          />
+          <View style={styles.passwordInputRow}>
+            <TextInput
+              value={newPinInput}
+              onChangeText={(val) => {
+                setNewPinInput(securityMethod === 'pin' ? val.replace(/\D/g, '').slice(0, 6) : val);
+                if (pinError) setPinError(null);
+              }}
+              placeholder={securityMethod === 'pin' ? 'Ej. 5839' : 'Ej. Nube#Verde94!'}
+              placeholderTextColor={colors.textMuted}
+              keyboardType={securityMethod === 'pin' ? 'numeric' : 'default'}
+              autoCapitalize="none"
+              autoCorrect={false}
+              autoComplete="off"
+              spellCheck={false}
+              secureTextEntry={!showNewPin}
+              maxLength={securityMethod === 'pin' ? 6 : 64}
+              style={[styles.input, { flex: 1 }]}
+              testID="profile-pin-input"
+            />
+            <Pressable
+              onPress={() => setShowNewPin((s) => !s)}
+              style={styles.eyeIconBtn}
+              accessibilityLabel="Mostrar u ocultar nueva clave"
+            >
+              <Ionicons
+                name={showNewPin ? 'eye-off-outline' : 'eye-outline'}
+                size={20}
+                color={colors.textSecondary}
+              />
+            </Pressable>
+          </View>
 
           {securityMethod === 'password' && <PasswordStrengthMeter password={newPinInput} />}
 
@@ -1008,7 +1101,10 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
             placeholderTextColor={colors.textMuted}
             keyboardType={securityMethod === 'pin' ? 'numeric' : 'default'}
             autoCapitalize="none"
-            secureTextEntry
+            autoCorrect={false}
+            autoComplete="off"
+            spellCheck={false}
+            secureTextEntry={!showNewPin}
             maxLength={securityMethod === 'pin' ? 6 : 64}
             style={styles.input}
             testID="profile-pin-confirm-input"
@@ -1038,9 +1134,10 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
 
           <View style={styles.subDivider} />
 
-          <Text style={styles.switchTitle}>Llave de recuperación por correo</Text>
+          <Text style={styles.switchTitle}>Llave de recuperación personal</Text>
           <Text style={styles.switchHint}>
-            Genera una llave única en caso de olvidar tu PIN o contraseña sin depender de nube.
+            Qash no envía correos ni usa servidores: guarda esta llave única para recuperar acceso
+            si olvidas tu clave.
           </Text>
           <PrimaryButton
             label="Generar nueva Llave de Recuperación"
@@ -1053,10 +1150,30 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
           {recoveryError && <Text style={styles.errorText}>{recoveryError}</Text>}
           {revealedRecoveryKey && (
             <View style={styles.recoveryBanner}>
-              <Text style={styles.recoveryLabel}>Guarda esta nueva llave personal:</Text>
+              <Text style={styles.recoveryLabel}>Guarda esta nueva llave (uso único):</Text>
               <Text style={styles.recoveryValue} selectable testID="profile-generated-recovery-key">
-                {revealedRecoveryKey}
+                {hideRecoveryValue ? '••••-••••-••••-••••-••••' : revealedRecoveryKey}
               </Text>
+              <View style={styles.rowGap}>
+                <Pressable
+                  onPress={() => {
+                    void handleCopyText(revealedRecoveryKey, setCopiedRecoveryNotice);
+                  }}
+                  style={styles.miniActionBtn}
+                >
+                  <Ionicons name="copy-outline" size={14} color={colors.primary} />
+                  <Text style={styles.miniActionText}>Copiar llave</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => setHideRecoveryValue((v) => !v)}
+                  style={styles.miniActionBtn}
+                >
+                  <Text style={styles.miniActionText}>
+                    {hideRecoveryValue ? 'Mostrar' : 'Ocultar'}
+                  </Text>
+                </Pressable>
+              </View>
+              {copiedRecoveryNotice && <Text style={styles.successText}>{copiedRecoveryNotice}</Text>}
             </View>
           )}
         </View>
@@ -1065,7 +1182,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
           <View style={{ flex: 1 }}>
             <Text style={styles.switchTitle}>Desbloqueo con Huella o Rostro</Text>
             <Text style={styles.switchHint}>
-              Al activar solicita confirmación real del sensor biométrico del teléfono (APK/móvil)
+              Al activar solicita confirmación real del sensor biométrico del teléfono
             </Text>
           </View>
           <Switch
@@ -1080,9 +1197,11 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
 
         <View style={styles.switchRow}>
           <View style={{ flex: 1 }}>
-            <Text style={styles.switchTitle}>Captura de notificaciones bancarias</Text>
+            <Text style={styles.switchTitle}>Captura de alertas bancarias</Text>
             <Text style={styles.switchHint}>
-              Android NotificationListenerService (100% gratuito on-device)
+              {Platform.OS === 'web'
+                ? 'Disponible al instalar Qash en teléfono Android (APK)'
+                : 'Detecta movimientos de Nequi, Daviplata o Bancolombia gratis en tu dispositivo'}
             </Text>
           </View>
           <Switch
@@ -1145,6 +1264,17 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
               <View style={[styles.dot, { backgroundColor: cat.color }]} />
               <Text style={styles.catName}>{cat.nombre}</Text>
               <StatusBadge label={cat.tipo} tone={cat.tipo === 'ingreso' ? 'success' : 'neutral'} />
+              <Pressable
+                onPress={() => {
+                  setEditCategoryTarget({ id: cat.id, nombre: cat.nombre, color: cat.color });
+                  setEditCatName(cat.nombre);
+                  setEditCatColor(cat.color);
+                }}
+                accessibilityLabel={`Editar categoría ${cat.nombre}`}
+                testID={`category-edit-${cat.id}`}
+              >
+                <Ionicons name="create-outline" size={17} color={colors.primary} />
+              </Pressable>
               <Pressable
                 onPress={() => setDeleteCategoryTarget({ id: cat.id, nombre: cat.nombre })}
                 testID={`category-delete-${cat.id}`}
@@ -1216,35 +1346,91 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
         </View>
         {exportError && <Text style={styles.errorText}>{exportError}</Text>}
 
-        <View style={styles.rowGap}>
+        <View style={styles.destructiveBtnsWrap}>
           <PrimaryButton
-            label="Restaurar datos demo"
+            label="Restaurar demo"
             variant="danger"
             onPress={() => {
               setResetPinInput('');
               setResetError(null);
               setResetModalOpen(true);
             }}
-            style={{ flex: 1 }}
+            style={styles.destructiveBtnItem}
             testID="profile-reset-demo-btn"
           />
-          {accounts.length > 1 && (
-            <PrimaryButton
-              label="Eliminar mi cuenta"
-              variant="danger"
-              onPress={() => {
-                setDeleteSecretInput('');
-                setDeleteAccountError(null);
-                setDeleteAccountOpen(true);
-              }}
-              style={{ flex: 1 }}
-              testID="profile-delete-account-btn"
-            />
-          )}
+          <PrimaryButton
+            label="Eliminar cuenta"
+            variant="danger"
+            onPress={() => {
+              setDeleteSecretInput('');
+              setDeleteAccountError(null);
+              setDeleteAccountOpen(true);
+            }}
+            style={styles.destructiveBtnItem}
+            testID="profile-delete-account-btn"
+          />
         </View>
       </QashCard>
 
       {/* Modales confirmatorios */}
+      <Modal
+        visible={Boolean(editCategoryTarget)}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setEditCategoryTarget(null)}
+      >
+        <View style={styles.backdrop}>
+          <View style={styles.dialog}>
+            <Text style={styles.cardTitle}>Editar categoría</Text>
+            <TextInput
+              value={editCatName}
+              onChangeText={setEditCatName}
+              placeholder="Nombre de categoría"
+              placeholderTextColor={colors.textMuted}
+              maxLength={40}
+              style={styles.input}
+              testID="category-edit-name-input"
+            />
+            <View style={styles.rowGap}>
+              {COLOR_SWATCHES.map((hex) => (
+                <Pressable
+                  key={hex}
+                  onPress={() => setEditCatColor(hex)}
+                  style={[
+                    styles.swatch,
+                    { backgroundColor: hex },
+                    editCatColor === hex && styles.swatchActive,
+                  ]}
+                />
+              ))}
+            </View>
+            <View style={styles.rowGap}>
+              <PrimaryButton
+                label="Cancelar"
+                variant="secondary"
+                onPress={() => setEditCategoryTarget(null)}
+                style={{ flex: 1 }}
+              />
+              <PrimaryButton
+                label="Guardar"
+                onPress={() => {
+                  if (!editCategoryTarget) return;
+                  const res = updateCategory(editCategoryTarget.id, {
+                    nombre: editCatName,
+                    color: editCatColor,
+                  });
+                  if (!res.ok) {
+                    setCatError(res.error ?? 'No se pudo actualizar la categoría.');
+                  }
+                  setEditCategoryTarget(null);
+                }}
+                style={{ flex: 1 }}
+                testID="category-edit-confirm-btn"
+              />
+            </View>
+          </View>
+        </View>
+      </Modal>
       <Modal
         visible={Boolean(deleteCategoryTarget)}
         animationType="fade"
@@ -1287,26 +1473,52 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
       >
         <View style={styles.backdrop}>
           <View style={styles.dialog} testID="export-preview-modal">
-            {exportPreview?.isPdf && (
-              <View style={styles.pdfModalBrandRow}>
-                <Image
-                  source={require('../../assets/logos/qash-icon.png')}
-                  style={styles.pdfBrandLogo}
-                  resizeMode="contain"
-                />
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.cardTitle}>{exportPreview.title}</Text>
-                  <Text style={styles.switchHint}>
-                    PDF generado localmente · Software de libre uso
-                  </Text>
+            <View style={styles.exportHeaderBar}>
+              {exportPreview?.isPdf ? (
+                <View style={[styles.pdfModalBrandRow, { flex: 1 }]}>
+                  <Image
+                    source={require('../../assets/logos/qash-icon.png')}
+                    style={styles.pdfBrandLogo}
+                    resizeMode="contain"
+                  />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.cardTitle}>{exportPreview.title}</Text>
+                    <Text style={styles.switchHint}>
+                      Reporte generado localmente · Software de libre uso
+                    </Text>
+                  </View>
                 </View>
-              </View>
-            )}
-            {!exportPreview?.isPdf && <Text style={styles.cardTitle}>{exportPreview?.title}</Text>}
+              ) : (
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.cardTitle}>{exportPreview?.title}</Text>
+                  <Text style={styles.switchHint}>Archivo preparado en tu dispositivo</Text>
+                </View>
+              )}
+              <Pressable onPress={() => setExportPreview(null)} accessibilityLabel="Cerrar vista previa">
+                <Ionicons name="close" size={22} color={colors.textSecondary} />
+              </Pressable>
+            </View>
             <ScrollView style={styles.codeBox}>
               <Text style={styles.codeText}>{exportPreview?.content}</Text>
             </ScrollView>
-            <PrimaryButton label="Cerrar" onPress={() => setExportPreview(null)} />
+            {exportCopiedMsg && <Text style={styles.successText}>{exportCopiedMsg}</Text>}
+            <View style={styles.rowGap}>
+              <PrimaryButton
+                label="Copiar contenido"
+                variant="secondary"
+                onPress={() => {
+                  if (exportPreview?.content) {
+                    void handleCopyText(exportPreview.content, setExportCopiedMsg);
+                  }
+                }}
+                style={{ flex: 1 }}
+              />
+              <PrimaryButton
+                label="Cerrar"
+                onPress={() => setExportPreview(null)}
+                style={{ flex: 1 }}
+              />
+            </View>
           </View>
         </View>
       </Modal>
@@ -1336,6 +1548,9 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
                   placeholder="Ingresa tu PIN o contraseña actual"
                   placeholderTextColor={colors.textMuted}
                   autoCapitalize="none"
+                  autoCorrect={false}
+                  autoComplete="off"
+                  spellCheck={false}
                   secureTextEntry
                   maxLength={64}
                   style={styles.input}
@@ -1415,6 +1630,9 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
                   placeholder="PIN o contraseña actual"
                   placeholderTextColor={colors.textMuted}
                   autoCapitalize="none"
+                  autoCorrect={false}
+                  autoComplete="off"
+                  spellCheck={false}
                   secureTextEntry
                   maxLength={64}
                   style={styles.input}
@@ -1505,11 +1723,56 @@ const createStyles = (colors: ThemeColors) =>
       color: colors.textPrimary,
       ...typography.body,
     },
+    passwordInputRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.xs,
+    },
+    eyeIconBtn: {
+      width: 42,
+      height: 42,
+      borderRadius: radii.md,
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.surface,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    miniActionBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: 5,
+      borderRadius: radii.pill,
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    miniActionText: {
+      ...typography.micro,
+      color: colors.textPrimary,
+      fontWeight: '600',
+    },
+    exportHeaderBar: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      gap: spacing.sm,
+    },
     rowGap: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: spacing.sm,
       flexWrap: 'wrap',
+    },
+    destructiveBtnsWrap: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: spacing.sm,
+    },
+    destructiveBtnItem: {
+      flex: 1,
+      minWidth: 145,
     },
     subDivider: {
       height: 1,

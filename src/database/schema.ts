@@ -179,16 +179,24 @@ export const MIGRATION_V3_STATEMENTS = [
     UNIQUE (usuario_id, dedupe_key),
     FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE CASCADE
   );`,
+  `CREATE TABLE IF NOT EXISTS notificaciones_pendientes_legacy_cuarentena (
+    id TEXT PRIMARY KEY,
+    app_origen TEXT NOT NULL CHECK (app_origen IN ('nequi', 'daviplata', 'bancolombia')),
+    tipo TEXT NOT NULL CHECK (tipo IN ('ingreso', 'gasto')),
+    monto INTEGER NOT NULL CHECK (monto > 0),
+    comercio_o_contacto TEXT,
+    texto_original TEXT NOT NULL,
+    fecha_detectada TEXT NOT NULL,
+    dedupe_key TEXT,
+    archived_at TEXT NOT NULL
+  );`,
   `INSERT INTO notificaciones_pendientes_v3 (
      id, usuario_id, app_origen, tipo, monto, comercio_o_contacto,
      texto_original, fecha_detectada, dedupe_key
    )
    SELECT
      np.id,
-     COALESCE(
-       (SELECT u.id FROM usuarios u WHERE u.id = 'user-1' LIMIT 1),
-       (SELECT u.id FROM usuarios u ORDER BY u.rowid ASC LIMIT 1)
-     ),
+     (SELECT u.id FROM usuarios u LIMIT 1),
      np.app_origen,
      np.tipo,
      np.monto,
@@ -196,7 +204,24 @@ export const MIGRATION_V3_STATEMENTS = [
      np.texto_original,
      np.fecha_detectada,
      np.dedupe_key
-   FROM notificaciones_pendientes np;`,
+   FROM notificaciones_pendientes np
+   WHERE (SELECT COUNT(*) FROM usuarios) <= 1;`,
+  `INSERT OR IGNORE INTO notificaciones_pendientes_legacy_cuarentena (
+     id, app_origen, tipo, monto, comercio_o_contacto,
+     texto_original, fecha_detectada, dedupe_key, archived_at
+   )
+   SELECT
+     np.id,
+     np.app_origen,
+     np.tipo,
+     np.monto,
+     np.comercio_o_contacto,
+     np.texto_original,
+     np.fecha_detectada,
+     np.dedupe_key,
+     CURRENT_TIMESTAMP
+   FROM notificaciones_pendientes np
+   WHERE (SELECT COUNT(*) FROM usuarios) > 1;`,
   `DROP TABLE notificaciones_pendientes;`,
   `ALTER TABLE notificaciones_pendientes_v3 RENAME TO notificaciones_pendientes;`,
   `CREATE INDEX IF NOT EXISTS idx_notificaciones_usuario_fecha

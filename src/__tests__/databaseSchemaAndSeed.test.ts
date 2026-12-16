@@ -261,23 +261,39 @@ describe('Esquema SQLite y Contratos (A1)', () => {
     expect(upgraded).toEqual({ version: SCHEMA_VERSION, migrated: true });
     expect(await getCurrentSchemaVersion(db)).toBe(SCHEMA_VERSION);
 
-    const migratedNotif = await db.getFirstAsync<{
+    // Con >1 usuario previo sin usuario_id en notificaciones_pendientes, V3 no asigna filas huérfanas a user-1
+    // ni a ningún otro usuario (evita fugas entre cuentas) y las resguarda en cuarentena aislada.
+    const activePending = await db.getFirstAsync<{ id: string }>(
+      'SELECT id FROM notificaciones_pendientes WHERE id = ?',
+      ['notif-v1-1'],
+    );
+    expect(activePending).toBeNull();
+    const quarantinedNotif = await db.getFirstAsync<{
       id: string;
-      usuario_id: string;
       monto: number;
       dedupe_key: string;
     }>(
-      'SELECT id, usuario_id, monto, dedupe_key FROM notificaciones_pendientes WHERE id = ?',
+      'SELECT id, monto, dedupe_key FROM notificaciones_pendientes_legacy_cuarentena WHERE id = ?',
       ['notif-v1-1'],
     );
-    expect(migratedNotif).toEqual({
+    expect(quarantinedNotif).toEqual({
       id: 'notif-v1-1',
-      usuario_id: DEFAULT_USER_ID,
       monto: 25000,
       dedupe_key: 'legacy-dedupe-001',
     });
 
-    // En V3 el mismo dedupe_key se permite en otra cuenta distinta, pero falla dentro de la misma
+    // En V3 el mismo dedupe_key se permite entre cuentas distintas, pero falla dentro de la misma
+    await expect(
+      db.runAsync(
+        `INSERT INTO notificaciones_pendientes (
+          id, usuario_id, app_origen, tipo, monto, comercio_o_contacto, texto_original, fecha_detectada, dedupe_key
+        ) VALUES (
+          'notif-v3-user-a', ?, 'nequi', 'gasto', 25000, 'Café A', 'Pagaste $25.000',
+          '2026-12-01T12:00:00.000Z', 'legacy-dedupe-001'
+        )`,
+        [DEFAULT_USER_ID],
+      ),
+    ).resolves.toBeDefined();
     await expect(
       db.runAsync(
         `INSERT INTO notificaciones_pendientes (

@@ -155,6 +155,11 @@ describe('Aislamiento multiusuario SQLite V3 (A7)', () => {
     // Ciclo de vida autenticado de PIN por usuario (aislado de otras cuentas y con verify/disable/delete)
     const protectedB = await accounts.enableAccountPin(userB.id, '2580');
     expect(protectedB.pin_habilitado).toBe(true);
+    const hashRowB = await db.getFirstAsync<{ pin_hash: string | null }>(
+      'SELECT pin_hash FROM usuarios WHERE id = ?',
+      [userB.id],
+    );
+    expect(hashRowB?.pin_hash).toMatch(/^pbkdf2_sha256\$10000\$/);
     expect(await accounts.verifyAccountPin(userB.id, '2580')).toBe(true);
     expect(await accounts.verifyAccountPin(userB.id, '9999')).toBe(false);
     expect(await accounts.verifyAccountPin(DEFAULT_USER_ID, '2580')).toBe(false);
@@ -163,11 +168,32 @@ describe('Aislamiento multiusuario SQLite V3 (A7)', () => {
     expect((await accounts.getAccountById(userB.id))?.biometria_habilitada).toBe(true);
 
     // Cambiar/desactivar o eliminar cuenta con PIN requiere PIN actual válido
-    await expect(accounts.enableAccountPin(userB.id, '7410', '0000')).rejects.toThrow(/PIN actual/i);
-    await expect(accounts.disableAccountPin(userB.id, '0000')).rejects.toThrow(/PIN actual/i);
-    await expect(accounts.deleteAccount(userB.id, '0000')).rejects.toThrow(/PIN actual/i);
+    await expect(accounts.enableAccountPin(userB.id, '7410', '0000')).rejects.toThrow(/PIN|contraseña/i);
+    await expect(accounts.disableAccountPin(userB.id, '0000')).rejects.toThrow(/PIN|contraseña/i);
+    await expect(accounts.deleteAccount(userB.id, '0000')).rejects.toThrow(/PIN|contraseña/i);
 
-    // Poblar datos en ambas cuentas y verificar que eliminar DEFAULT_USER_ID no la resucita en initializeDatabase
+    // Soporta contraseñas fuertes PBKDF2 y rechaza contraseñas débiles (B7/A7)
+    await expect(
+      accounts.createAccount({ nombre: 'Debil', email: 'debil@qash.app', pin_codigo: 'Admin123!' }),
+    ).rejects.toThrow(/obvias|segura/i);
+
+    const userStrong = await accounts.createAccount({
+      nombre: 'Diana Fuerte',
+      email: 'diana@qash.app',
+      pin_codigo: 'Qash$Segura2026!',
+    });
+    expect(userStrong.pin_habilitado).toBe(true);
+    const hashRowStrong = await db.getFirstAsync<{ pin_hash: string | null }>(
+      'SELECT pin_hash FROM usuarios WHERE id = ?',
+      [userStrong.id],
+    );
+    expect(hashRowStrong?.pin_hash).toMatch(/^pbkdf2_sha256\$10000\$/);
+    expect(await accounts.verifyAccountPin(userStrong.id, 'Qash$Segura2026!')).toBe(true);
+    expect(await accounts.verifyAccountPin(userStrong.id, 'Qash$Segura2025!')).toBe(false);
+    await accounts.disableAccountPin(userStrong.id, 'Qash$Segura2026!');
+    expect(await accounts.deleteAccount(userStrong.id)).toBe(true);
+
+    // Población y borrado usando PIN o contraseña
     const userC = await accounts.createAccount({
       nombre: 'Carlos C',
       email: 'carlos@qash.app',

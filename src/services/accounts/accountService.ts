@@ -12,7 +12,11 @@ import type {
   ThemeMode,
   UserProfile,
 } from '../../types/models';
-import { validateNewPin, verifyPinAgainstHash } from '../../utils/pinSecurity';
+import {
+  hashPinWithSalt,
+  validateAccessSecret,
+  verifyPinAgainstHash,
+} from '../../utils/pinSecurity';
 
 export interface LocalAccountRecord extends UserProfile {
   created_at: string;
@@ -60,10 +64,6 @@ const VALID_THEMES = new Set<ThemeMode>(['claro', 'oscuro']);
 const MAX_SAFE_MONEY = 1_000_000_000_000;
 const CONTROL_CHARS_RE = /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/;
 
-function bytesToHex(bytes: Uint8Array): string {
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-}
-
 function constantTimeEqual(a: string, b: string): boolean {
   if (a.length !== b.length) return false;
   let diff = 0;
@@ -73,43 +73,40 @@ function constantTimeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-async function computeBoundAccountPinHash(
+async function verifyBoundAccountSecret(
   usuarioId: string,
-  pin: string,
-  existingSaltHex?: string,
-): Promise<string> {
-  const saltHex = existingSaltHex ?? bytesToHex(await ExpoCrypto.getRandomBytesAsync(16));
-  const digest = await ExpoCrypto.digestStringAsync(
-    ExpoCrypto.CryptoDigestAlgorithm.SHA256,
-    `${saltHex}:${usuarioId}:${pin.trim()}`,
-  );
-  return `sha256u$${saltHex}$${digest}`;
-}
-
-async function verifyBoundAccountPinHash(
-  usuarioId: string,
-  pin: string,
+  secret: string,
   storedHash: string | null | undefined,
-): Promise<boolean> {
-  if (typeof pin !== 'string' || !storedHash || typeof storedHash !== 'string') {
-    return false;
+): Promise<{ valid: boolean; needsRehash: boolean }> {
+  if (typeof secret !== 'string' || !storedHash || typeof storedHash !== 'string') {
+    return { valid: false, needsRehash: false };
   }
-  const cleanPin = pin.trim();
-  if (!/^\d{4,6}$/.test(cleanPin)) {
-    return false;
+  if (!secret.trim()) {
+    return { valid: false, needsRehash: false };
+  }
+  if (storedHash.startsWith('pbkdf2_sha256$')) {
+    return {
+      valid: await verifyPinAgainstHash(secret, storedHash),
+      needsRehash: false,
+    };
   }
   if (storedHash.startsWith('sha256u$')) {
     const parts = storedHash.split('$');
     if (parts.length !== 3 || !parts[1] || !parts[2]) {
-      return false;
+      return { valid: false, needsRehash: false };
     }
-    const computed = await computeBoundAccountPinHash(usuarioId, cleanPin, parts[1]);
-    return constantTimeEqual(computed, storedHash);
+    const digest = await ExpoCrypto.digestStringAsync(
+      ExpoCrypto.CryptoDigestAlgorithm.SHA256,
+      `${parts[1]}:${usuarioId}:${secret.trim()}`,
+    );
+    const ok = constantTimeEqual(`sha256u$${parts[1]}$${digest}`, storedHash);
+    return { valid: ok, needsRehash: ok };
   }
   if (storedHash.startsWith('sha256$')) {
-    return await verifyPinAgainstHash(cleanPin, storedHash);
+    const ok = await verifyPinAgainstHash(secret, storedHash);
+    return { valid: ok, needsRehash: ok };
   }
-  return false;
+  return { valid: false, needsRehash: false };
 }
 
 function generateSecureUserId(): string {
@@ -274,19 +271,19 @@ export class AccountService {
     let pinHash: string | null = null;
     if (input.pin_codigo !== undefined) {
       if (input.pin_habilitado === false) {
-        throw new Error('No puedes definir un PIN y desactivar el bloqueo al mismo tiempo.');
+        throw new Error('No puedes definir una clave y desactivar el bloqueo al mismo tiempo.');
       }
       if (typeof input.pin_codigo !== 'string') {
-        throw new Error('El PIN inicial debe ser texto numérico válido.');
+        throw new Error('El PIN o contraseña inicial debe ser texto válido.');
       }
-      const pinValidation = validateNewPin(input.pin_codigo);
-      if (!pinValidation.valid || !pinValidation.clean) {
-        throw new Error(pinValidation.error ?? 'PIN inicial inválido.');
+      const secretValidation = validateAccessSecret(input.pin_codigo);
+      if (!secretValidation.valid || !secretValidation.clean) {
+        throw new Error(secretValidation.error ?? 'PIN o contraseña inicial inválida.');
       }
       pinEnabled = true;
-      pinHash = await computeBoundAccountPinHash(id, pinValidation.clean);
+      pinHash = await hashPinWithSalt(secretValidation.clean);
     } else if (input.pin_habilitado === true) {
-      throw new Error('Debes proporcionar un PIN válido para activar el bloqueo en la cuenta.');
+      throw new Error('Debes proporcionar un PIN o contraseña válida para activar el bloqueo.');
     }
 
     const biometriaEnabled = pinEnabled ? Boolean(input.biometria_habilitada) : false;
@@ -537,7 +534,16 @@ export class AccountService {
         valid = false;
         return;
       }
-      valid = await verifyBoundAccountPinHash(safeUserId, pin, row.pin_hash);
+      const verification = await verifyBoundAccountSecret(safeUserId, pin, row.pin_hash);
+      valid = verification.valid;
+      if (verification.valid && verification.needsRehash) {
+        const upgradedHash = await hashPinWithSalt(pin);
+        await this.db.runAsync('UPDATE usuarios SET pin_hash = ?, updated_at = ? WHERE id = ?', [
+          upgradedHash,
+          new Date().toISOString(),
+          safeUserId,
+        ]);
+      }
     });
     return valid;
   }
@@ -549,14 +555,14 @@ export class AccountService {
   ): Promise<LocalAccountRecord> {
     const safeUserId = assertSafeUserId(usuarioId, 'usuario_id');
     if (typeof newPin !== 'string') {
-      throw new Error('El PIN debe tener entre 4 y 6 dígitos numéricos.');
+      throw new Error('El PIN o contraseña debe ser texto válido.');
     }
-    const validation = validateNewPin(newPin);
+    const validation = validateAccessSecret(newPin);
     if (!validation.valid || !validation.clean) {
-      throw new Error(validation.error ?? 'PIN inválido.');
+      throw new Error(validation.error ?? 'PIN o contraseña inválida.');
     }
 
-    const nextHash = await computeBoundAccountPinHash(safeUserId, validation.clean);
+    const nextHash = await hashPinWithSalt(validation.clean);
     let updated!: LocalAccountRecord;
 
     await this.db.withTransactionAsync(async () => {
@@ -569,13 +575,13 @@ export class AccountService {
         throw new Error('La cuenta de usuario indicada no existe.');
       }
       if (row.pin_habilitado) {
-        const okCurrent = await verifyBoundAccountPinHash(
+        const currentCheck = await verifyBoundAccountSecret(
           safeUserId,
           currentPin ?? '',
           row.pin_hash,
         );
-        if (!okCurrent) {
-          throw new Error('Debes confirmar tu PIN actual válido para actualizar el bloqueo.');
+        if (!currentCheck.valid) {
+          throw new Error('Debes confirmar tu PIN o contraseña actual válido para actualizar el bloqueo.');
         }
       }
 
@@ -605,13 +611,13 @@ export class AccountService {
       }
 
       if (row.pin_habilitado) {
-        const okCurrent = await verifyBoundAccountPinHash(
+        const currentCheck = await verifyBoundAccountSecret(
           safeUserId,
           typeof currentPin === 'string' ? currentPin : '',
           row.pin_hash,
         );
-        if (!okCurrent) {
-          throw new Error('PIN actual incorrecto. No se desactivó la protección de la cuenta.');
+        if (!currentCheck.valid) {
+          throw new Error('PIN o contraseña actual incorrecta. No se desactivó la protección de la cuenta.');
         }
       }
 
@@ -655,13 +661,13 @@ export class AccountService {
       if (!row.pin_habilitado) {
         throw new Error('Debes activar un PIN en esta cuenta antes de habilitar la biometría.');
       }
-      const okCurrent = await verifyBoundAccountPinHash(
+      const currentCheck = await verifyBoundAccountSecret(
         safeUserId,
         typeof currentPin === 'string' ? currentPin : '',
         row.pin_hash,
       );
-      if (!okCurrent) {
-        throw new Error('PIN actual incorrecto. No se modificó la biometría de la cuenta.');
+      if (!currentCheck.valid) {
+        throw new Error('PIN o contraseña actual incorrecta. No se modificó la biometría de la cuenta.');
       }
 
       const nowIso = new Date().toISOString();
@@ -692,13 +698,13 @@ export class AccountService {
       }
 
       if (target.pin_habilitado) {
-        const okPin = await verifyBoundAccountPinHash(
+        const currentCheck = await verifyBoundAccountSecret(
           safeUserId,
           typeof currentPin === 'string' ? currentPin : '',
           target.pin_hash,
         );
-        if (!okPin) {
-          throw new Error('Debes verificar el PIN actual para eliminar una cuenta protegida.');
+        if (!currentCheck.valid) {
+          throw new Error('Debes verificar el PIN o contraseña actual para eliminar una cuenta protegida.');
         }
       }
 

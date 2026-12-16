@@ -19,6 +19,7 @@ import {
   ACCOUNT_PIN_LOCKOUT_MS,
   createQashStoreFacade,
   isSqliteStorageAvailable,
+  LOCKOUT_DURATIONS_MS,
   MAX_ACCOUNT_PIN_ATTEMPTS,
   openQashStoreFacade,
 } from '../services/qashStore';
@@ -368,7 +369,7 @@ describe('Fachada unificada SQLite QashStoreFacade y Listener de Sesión (A8)', 
       ok: false,
       requiresPin: true,
       remainingAttempts: 4,
-      error: expect.stringMatching(/PIN incorrecto/i),
+      error: expect.stringMatching(/PIN o contraseña incorrecta/i),
     });
     expect(fakeEnv.isCaptureEnabled()).toBe(false);
     expect(fakeEnv.getListenerCount()).toBe(0);
@@ -481,21 +482,51 @@ describe('Fachada unificada SQLite QashStoreFacade y Listener de Sesión (A8)', 
     expect(blockedValidPin.ok).toBe(false);
     expect(blockedValidPin.error).toMatch(/Demasiados intentos/i);
 
-    // Pasado el cooldown el PIN válido desbloquea y reinicia intentos
+    // Backoff exponencial real: tras vencer los 30s, el intento #6 sube a 60s y #7 a 120s
     currentClockMs += ACCOUNT_PIN_LOCKOUT_MS + 1000;
+    const sixthAttempt = await store.signIn(protectedAcc.id, '0000');
+    expect(sixthAttempt.ok).toBe(false);
+    expect(sixthAttempt.lockedUntil).toBe(currentClockMs + LOCKOUT_DURATIONS_MS[1]);
+
+    currentClockMs += LOCKOUT_DURATIONS_MS[1] + 1000;
+    const seventhAttempt = await store.signIn(protectedAcc.id, '0000');
+    expect(seventhAttempt.ok).toBe(false);
+    expect(seventhAttempt.lockedUntil).toBe(currentClockMs + LOCKOUT_DURATIONS_MS[2]);
+
+    // Pasado el cooldown el PIN válido desbloquea y reinicia intentos
+    currentClockMs += LOCKOUT_DURATIONS_MS[2] + 1000;
     const unlockedAfterCooldown = await store.signIn(protectedAcc.id, '4826');
     expect(unlockedAfterCooldown.ok).toBe(true);
     const lockStateReset = await store.getAccountPinLockoutState(protectedAcc.id);
     expect(lockStateReset).toEqual({ failedAttempts: 0, lockedUntil: 0 });
+
+    // También soporta contraseñas fuertes PBKDF2-HMAC-SHA256 desde QashStoreFacade
+    await store.enablePin('Qash$Segura2026!', '4826');
+    await store.lockSession();
+    expect(await store.unlockSession('4826')).toBe(false);
+    expect(await store.unlockSession('Qash$Segura2026!')).toBe(true);
 
     // unlockSession también respeta el rate-limit
     await store.lockSession();
     for (let i = 0; i < MAX_ACCOUNT_PIN_ATTEMPTS; i++) {
       expect(await store.unlockSession('1111')).toBe(false);
     }
-    expect(await store.unlockSession('4826')).toBe(false);
+    expect(await store.unlockSession('Qash$Segura2026!')).toBe(false);
     currentClockMs += ACCOUNT_PIN_LOCKOUT_MS + 1000;
-    expect(await store.unlockSession('4826')).toBe(true);
+    expect(await store.unlockSession('Qash$Segura2026!')).toBe(true);
+
+    // En móvil fail-closed si SecureStore deja de estar disponible: nunca degrada a AsyncStorage
+    const isAvailSpy = jest
+      .spyOn(SecureStore, 'isAvailableAsync')
+      .mockResolvedValue(false);
+    const originalOs = Platform.OS;
+    Object.defineProperty(Platform, 'OS', { value: 'android', configurable: true });
+    try {
+      await expect(store.signIn(protectedAcc.id, 'Qash$Segura2026!')).rejects.toThrow(/Keystore/i);
+    } finally {
+      Object.defineProperty(Platform, 'OS', { value: originalOs, configurable: true });
+      isAvailSpy.mockRestore();
+    }
 
     // signIn con cuenta inexistente cierra sesión activa actual
     const nonExistent = await store.signIn('cuenta-no-existe');

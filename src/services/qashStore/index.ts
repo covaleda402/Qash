@@ -9,6 +9,7 @@ export {
   ACCOUNT_PIN_LOCKOUT_MS,
   createQashStoreFacade,
   isSqliteStorageAvailable,
+  LOCKOUT_DURATIONS_MS,
   MAX_ACCOUNT_PIN_ATTEMPTS,
   openQashStoreFacade,
   QashStoreFacade,

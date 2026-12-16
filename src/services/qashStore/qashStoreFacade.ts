@@ -1,5 +1,3 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 import {
   assertSafeUserId,
@@ -31,7 +29,14 @@ import type {
   TransactionFilters,
   UpdateTransactionInput,
 } from '../../types/services';
-import type { PinLockoutState } from '../../utils/pinSecurity';
+import {
+  clearPinLockoutState,
+  loadPinLockoutState,
+  LOCKOUT_DURATIONS_MS,
+  MAX_PIN_ATTEMPTS_BEFORE_LOCK,
+  recordPinFailureAttempt,
+  type PinLockoutState,
+} from '../../utils/pinSecurity';
 import {
   AccountingService,
   createAccountingService,
@@ -72,9 +77,9 @@ import {
   type NotificationSessionState,
 } from './notificationSessionController';
 
-export const MAX_ACCOUNT_PIN_ATTEMPTS = 5;
-export const ACCOUNT_PIN_LOCKOUT_MS = 30_000;
-const PIN_LOCKOUT_PREFIX = 'qash_acct_pin_lockout_v1_';
+export const MAX_ACCOUNT_PIN_ATTEMPTS = MAX_PIN_ATTEMPTS_BEFORE_LOCK;
+export const ACCOUNT_PIN_LOCKOUT_MS = LOCKOUT_DURATIONS_MS[0];
+export { LOCKOUT_DURATIONS_MS };
 
 export interface QashStoreFacadeDeps {
   db: IQashDatabase;
@@ -124,54 +129,6 @@ function withTransactionMutex(baseDb: IQashDatabase): IQashDatabase {
   };
 }
 
-function buildPinLockoutKey(usuarioId: string): string {
-  const safeSuffix = assertSafeUserId(usuarioId, 'usuario_id').replace(/[^a-zA-Z0-9_-]/g, '_');
-  return `${PIN_LOCKOUT_PREFIX}${safeSuffix}`;
-}
-
-async function setLockoutStorageItem(key: string, value: string): Promise<void> {
-  if (Platform.OS !== 'web') {
-    try {
-      const available = await SecureStore.isAvailableAsync();
-      if (available) {
-        await SecureStore.setItemAsync(key, value);
-        return;
-      }
-    } catch {
-      // Fallback a AsyncStorage si SecureStore no está disponible en el entorno.
-    }
-  }
-  await AsyncStorage.setItem(`@${key}`, value);
-}
-
-async function getLockoutStorageItem(key: string): Promise<string | null> {
-  if (Platform.OS !== 'web') {
-    try {
-      const available = await SecureStore.isAvailableAsync();
-      if (available) {
-        return await SecureStore.getItemAsync(key);
-      }
-    } catch {
-      // Fallback a AsyncStorage si SecureStore no está disponible en el entorno.
-    }
-  }
-  return await AsyncStorage.getItem(`@${key}`);
-}
-
-async function deleteLockoutStorageItem(key: string): Promise<void> {
-  if (Platform.OS !== 'web') {
-    try {
-      const available = await SecureStore.isAvailableAsync();
-      if (available) {
-        await SecureStore.deleteItemAsync(key);
-      }
-    } catch {
-      // Ignoramos error de limpieza secundaria.
-    }
-  }
-  await AsyncStorage.removeItem(`@${key}`);
-}
-
 /**
  * Comprueba de forma segura si el entorno actual soporta persistencia SQLite nativa.
  * En Web sin backend SQLite configurado los llamadores deben activar el respaldo seguro.
@@ -196,7 +153,6 @@ export class QashStoreFacade {
   readonly sessionController: NotificationSessionController;
   private readonly nowMs: () => number;
   private readonly fileExporterDeps?: LocalFileExporterDeps;
-  private readonly pinLockoutCache = new Map<string, PinLockoutState>();
   private initialized = false;
   private initPromise: Promise<void> | null = null;
   private sessionOpQueue: Promise<void> = Promise.resolve();
@@ -278,62 +234,16 @@ export class QashStoreFacade {
 
   async getAccountPinLockoutState(usuarioId: string): Promise<PinLockoutState> {
     const safeUserId = assertSafeUserId(usuarioId, 'usuario_id');
-    const cached = this.pinLockoutCache.get(safeUserId);
-    const key = buildPinLockoutKey(safeUserId);
-    const now = this.nowMs();
-
-    try {
-      const raw = await getLockoutStorageItem(key);
-      if (!raw) {
-        return cached ?? { failedAttempts: 0, lockedUntil: 0 };
-      }
-      const parsed = JSON.parse(raw) as Partial<PinLockoutState>;
-      const failedAttempts =
-        typeof parsed.failedAttempts === 'number' &&
-        Number.isFinite(parsed.failedAttempts) &&
-        parsed.failedAttempts >= 0
-          ? Math.floor(parsed.failedAttempts)
-          : MAX_ACCOUNT_PIN_ATTEMPTS;
-      const lockedUntil =
-        typeof parsed.lockedUntil === 'number' &&
-        Number.isFinite(parsed.lockedUntil) &&
-        parsed.lockedUntil >= 0
-          ? parsed.lockedUntil
-          : now + ACCOUNT_PIN_LOCKOUT_MS;
-      const normalized = { failedAttempts, lockedUntil };
-      this.pinLockoutCache.set(safeUserId, normalized);
-      return normalized;
-    } catch {
-      const fallback = { failedAttempts: MAX_ACCOUNT_PIN_ATTEMPTS, lockedUntil: now + ACCOUNT_PIN_LOCKOUT_MS };
-      this.pinLockoutCache.set(safeUserId, fallback);
-      return fallback;
-    }
+    return await loadPinLockoutState(safeUserId, this.nowMs);
   }
 
   private async recordFailedPinAttempt(usuarioId: string): Promise<PinLockoutState> {
-    const current = await this.getAccountPinLockoutState(usuarioId);
-    const now = this.nowMs();
-    const baseAttempts = current.lockedUntil > 0 && now >= current.lockedUntil ? 0 : current.failedAttempts;
-    const nextAttempts = baseAttempts + 1;
-    const lockedUntil =
-      nextAttempts >= MAX_ACCOUNT_PIN_ATTEMPTS ? now + ACCOUNT_PIN_LOCKOUT_MS : 0;
-    const nextState: PinLockoutState = { failedAttempts: nextAttempts, lockedUntil };
-    this.pinLockoutCache.set(usuarioId, nextState);
-    try {
-      await setLockoutStorageItem(buildPinLockoutKey(usuarioId), JSON.stringify(nextState));
-    } catch {
-      // Conservamos al menos la caché en memoria para sostener el lockout en la sesión.
-    }
-    return nextState;
+    const res = await recordPinFailureAttempt(usuarioId, this.nowMs);
+    return { failedAttempts: res.failedAttempts, lockedUntil: res.lockedUntil };
   }
 
   private async clearPinLockout(usuarioId: string): Promise<void> {
-    this.pinLockoutCache.delete(usuarioId);
-    try {
-      await deleteLockoutStorageItem(buildPinLockoutKey(usuarioId));
-    } catch {
-      // Ignoramos fallo secundario de limpieza en almacenamiento.
-    }
+    await clearPinLockoutState(usuarioId);
   }
 
   private async verifyAccountPinWithRateLimit(
@@ -348,7 +258,7 @@ export class QashStoreFacade {
         ok: false,
         lockedUntil: lockState.lockedUntil,
         remainingAttempts: 0,
-        error: `Demasiados intentos fallidos de PIN. Intenta de nuevo en ${waitSec}s.`,
+        error: `Demasiados intentos fallidos de acceso. Intenta de nuevo en ${waitSec}s.`,
       };
     }
 
@@ -358,21 +268,21 @@ export class QashStoreFacade {
       return { ok: true, remainingAttempts: MAX_ACCOUNT_PIN_ATTEMPTS };
     }
 
-    const updated = await this.recordFailedPinAttempt(usuarioId);
+    const updated = await recordPinFailureAttempt(usuarioId, this.nowMs);
     if (updated.lockedUntil > now) {
-      const waitSec = Math.max(1, Math.ceil((updated.lockedUntil - now) / 1000));
+      const waitSec = Math.max(1, updated.lockDurationSeconds);
       return {
         ok: false,
         lockedUntil: updated.lockedUntil,
         remainingAttempts: 0,
-        error: `Demasiados intentos fallidos de PIN. Cuenta bloqueada por ${waitSec}s.`,
+        error: `Demasiados intentos fallidos de acceso. Cuenta bloqueada por ${waitSec}s.`,
       };
     }
 
     return {
       ok: false,
       remainingAttempts: Math.max(0, MAX_ACCOUNT_PIN_ATTEMPTS - updated.failedAttempts),
-      error: 'PIN incorrecto para esta cuenta.',
+      error: 'PIN o contraseña incorrecta para esta cuenta.',
     };
   }
 

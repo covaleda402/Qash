@@ -36,6 +36,7 @@ interface ManifestResult {
 const withQashNotificationListener = require('../services/notifications/withQashNotificationListener') as {
   applyNotificationServiceToManifest: (manifest: Record<string, unknown>) => ManifestResult;
   registerPackageInMainApplication: (contents: string, language: 'kt' | 'java') => string;
+  applyFlagSecureInMainActivity: (contents: string, language: 'kt' | 'java') => string;
   copyNativeSourcesToAndroidProject: (srcDir: string, platformRoot: string) => void;
 };
 
@@ -557,8 +558,11 @@ describe('Módulo nativo Android NotificationListenerService (Tarea A4)', () => 
     const appNode = twice.manifest.application[0];
     expect(appNode.$['android:allowBackup']).toBe('false');
     expect(appNode.$['android:fullBackupContent']).toBe('false');
+    expect(appNode.$['android:usesCleartextTraffic']).toBe('false');
     expect(appNode.$['android:dataExtractionRules']).toBe('@xml/qash_data_extraction_rules');
-    expect(appNode.$['tools:replace']).toBe('android:locale,android:allowBackup');
+    expect(appNode.$['tools:replace']).toBe(
+      'android:locale,android:allowBackup,android:fullBackupContent,android:usesCleartextTraffic,android:dataExtractionRules',
+    );
 
     const services = appNode.service ?? [];
     expect(services).toHaveLength(1);
@@ -596,6 +600,36 @@ class MainApplication : Application() {
       .split('\n')
       .filter((line) => /^\s*add\(QashNotificationPackage\(\)\)/.test(line));
     expect(activeKtCalls).toHaveLength(1);
+
+    // MainActivity Kotlin/Java recibe FLAG_SECURE contra capturas y miniaturas recientes
+    const ktActivity = `package com.adso.qash
+
+import android.os.Bundle
+import com.facebook.react.ReactActivity
+
+class MainActivity : ReactActivity() {
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(null)
+  }
+}`;
+    const secKt1 = withQashNotificationListener.applyFlagSecureInMainActivity(ktActivity, 'kt');
+    const secKt2 = withQashNotificationListener.applyFlagSecureInMainActivity(secKt1, 'kt');
+    expect(secKt2).toContain('import android.view.WindowManager');
+    expect(secKt2.match(/FLAG_SECURE/g)).toHaveLength(2);
+
+    const javaActivity = `package com.adso.qash;
+
+import android.os.Bundle;
+import com.facebook.react.ReactActivity;
+
+public class MainActivity extends ReactActivity {
+  protected void onCreate(Bundle savedInstanceState) {
+    super.onCreate(null);
+  }
+}`;
+    const secJava = withQashNotificationListener.applyFlagSecureInMainActivity(javaActivity, 'java');
+    expect(secJava).toContain('import android.view.WindowManager;');
+    expect(secJava).toContain('getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE');
 
     // Java MainApplication idempotente y tolerante a comentario
     const javaSample = `package com.adso.qash;

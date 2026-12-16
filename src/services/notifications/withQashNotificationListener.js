@@ -5,6 +5,7 @@ const {
   createRunOncePlugin,
   withAndroidManifest,
   withDangerousMod,
+  withMainActivity,
   withMainApplication,
 } = require('@expo/config-plugins');
 
@@ -55,6 +56,7 @@ function applyNotificationServiceToManifest(androidManifest) {
   app.$ = app.$ || {};
   app.$['android:allowBackup'] = 'false';
   app.$['android:fullBackupContent'] = 'false';
+  app.$['android:usesCleartextTraffic'] = 'false';
   app.$['android:dataExtractionRules'] = '@xml/qash_data_extraction_rules';
   const existingReplace = app.$['tools:replace']
     ? String(app.$['tools:replace'])
@@ -62,8 +64,15 @@ function applyNotificationServiceToManifest(androidManifest) {
         .map((s) => s.trim())
         .filter(Boolean)
     : [];
-  if (!existingReplace.includes('android:allowBackup')) {
-    existingReplace.push('android:allowBackup');
+  for (const attr of [
+    'android:allowBackup',
+    'android:fullBackupContent',
+    'android:usesCleartextTraffic',
+    'android:dataExtractionRules',
+  ]) {
+    if (!existingReplace.includes(attr)) {
+      existingReplace.push(attr);
+    }
   }
   app.$['tools:replace'] = existingReplace.join(',');
 
@@ -165,6 +174,51 @@ function registerPackageInMainApplication(contents, language) {
   return updated;
 }
 
+function applyFlagSecureInMainActivity(contents, language) {
+  if (language !== 'java' && language !== 'kt') {
+    throw new Error(`[${PLUGIN_NAME}] Lenguaje no soportado en MainActivity: ${language}`);
+  }
+
+  let updated = contents;
+  const hasWindowManagerImport = /^\s*import\s+android\.view\.WindowManager\b/m.test(updated);
+  if (!hasWindowManagerImport) {
+    const importLine =
+      language === 'java'
+        ? 'import android.view.WindowManager;'
+        : 'import android.view.WindowManager';
+    const importMerge = CodeGenerator.mergeContents({
+      tag: 'qash-flag-secure-import',
+      src: updated,
+      newSrc: importLine,
+      anchor: /^package\s+[\w.]+;?$/m,
+      offset: 1,
+      comment: '//',
+    });
+    if (importMerge.didMerge || importMerge.didClear) {
+      updated = importMerge.contents;
+    }
+  }
+
+  const secureCall =
+    language === 'java'
+      ? '    getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE);'
+      : '    window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)';
+
+  if (!/FLAG_SECURE/.test(updated)) {
+    const onCreateMerge = CodeGenerator.mergeContents({
+      tag: 'qash-flag-secure-window',
+      src: updated,
+      newSrc: secureCall,
+      anchor: /super\.onCreate\([^\)]*\);?/,
+      offset: 1,
+      comment: '//',
+    });
+    updated = onCreateMerge.contents;
+  }
+
+  return updated;
+}
+
 function copyNativeSourcesToAndroidProject(srcDir, platformRoot) {
   const pkgSegments = ['app', 'src', 'main', 'java', 'com', 'adso', 'qash', 'notifications'];
   const destDir = path.join(platformRoot, ...pkgSegments);
@@ -202,6 +256,14 @@ const withQashNotificationListener = (config) => {
     return cfg;
   });
 
+  config = withMainActivity(config, (cfg) => {
+    cfg.modResults.contents = applyFlagSecureInMainActivity(
+      cfg.modResults.contents,
+      cfg.modResults.language,
+    );
+    return cfg;
+  });
+
   config = withDangerousMod(config, [
     'android',
     async (cfg) => {
@@ -223,6 +285,7 @@ const withQashNotificationListener = (config) => {
 const plugin = createRunOncePlugin(withQashNotificationListener, PLUGIN_NAME, PLUGIN_VERSION);
 plugin.applyNotificationServiceToManifest = applyNotificationServiceToManifest;
 plugin.registerPackageInMainApplication = registerPackageInMainApplication;
+plugin.applyFlagSecureInMainActivity = applyFlagSecureInMainActivity;
 plugin.copyNativeSourcesToAndroidProject = copyNativeSourcesToAndroidProject;
 
 module.exports = plugin;
